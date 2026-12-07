@@ -1,8 +1,10 @@
-export const SYMBOL_CATS = ['すべて', '点・基本', '官公署', '公共・教育', '文化・史跡', '産業・測量', '交通・港湾', '自然・植生'];
+export const SYMBOL_CATS = ['すべて', '点・基本', '交通・港湾', '官公署', '公共・教育', '文化・史跡', '産業・測量', '自然・植生'];
 
 export const SYMBOLS = [
   { id: 'dot', name: '点（記号なし）', cat: '点・基本', svg: '<circle cx="0" cy="0" r="3.2" fill="currentColor"/>' },
   { id: 'map_pin', name: 'マップピン', cat: '点・基本', viewBox: '-10 -22 20 24', svg: '<path d="M0 0 C-4.5 -5.5 -7.5 -9.5 -7.5 -13.5 A7.5 7.5 0 1 1 7.5 -13.5 C7.5 -9.5 4.5 -5.5 0 0 Z" fill="currentColor" stroke="#ffffff" stroke-width="1.3" stroke-linejoin="round"/><circle cx="0" cy="-13.5" r="2.8" fill="#ffffff"/>' },
+  { id: 'bus_stop', name: 'バス停（ピンク）', cat: '交通・港湾', svg: '<circle cx="0" cy="0" r="6" fill="#ec4899" stroke="#ffffff" stroke-width="1.6"/><circle cx="0" cy="0" r="2.2" fill="#ffffff"/>' },
+  { id: 'express_ic', name: '都市高速出入口(U字)', cat: '交通・港湾', viewBox: '-12 -14 24 20', svg: '<path d="M-7 -10 V1 A7 7 0 0 0 7 1 V-10 Z" fill="currentColor" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/><circle cx="0" cy="0.5" r="2.4" fill="#ffffff"/>' },
   { id: 'city_hall', name: '市役所', cat: '官公署', svg: '<circle cx="0" cy="0" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="0" cy="0" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/>' },
   { id: 'town_hall', name: '町村役場', cat: '官公署', svg: '<circle cx="0" cy="0" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/>' },
   { id: 'pref_office', name: '都道府県庁', cat: '官公署', svg: '<ellipse cx="0" cy="0" rx="8.5" ry="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><ellipse cx="0" cy="0" rx="4.5" ry="2.6" fill="none" stroke="currentColor" stroke-width="1.4"/>' },
@@ -35,49 +37,30 @@ export const SYMBOLS = [
   { id: 'bank', name: '銀行', cat: '産業・測量', svg: '<path d="M-4 -6H4C6 -3 4 0 5 6H-5C-4 0 -6 -3 -4 -6Z" fill="none" stroke="currentColor" stroke-width="1.6"/>' },
   { id: 'triangulation', name: '三角点', cat: '産業・測量', svg: '<path d="M0 -7L7 6H-7Z" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="0" cy="1.5" r="1.4" fill="currentColor"/>' },
   { id: 'benchmark', name: '水準点', cat: '産業・測量', svg: '<rect x="-6" y="-6" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="0" cy="0" r="1.6" fill="currentColor"/>' },
-  { id: 'gnss', name: '電子基準点', cat: '産業・測量', svg: '<path d="M-5 6L0 -4L5 6ZM0 -4V-8L3 -6L6 -8" fill="none" stroke="currentColor" stroke-width="1.5"/>' },
-  { id: 'tower', name: '高塔', cat: '産業・測量', svg: '<rect x="-4.5" y="-4.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M-4.5 -4.5L-7 -7M4.5 -4.5L7 -7M-4.5 4.5L-7 7M4.5 4.5L7 7" stroke="currentColor" stroke-width="1.5"/>' },
-  { id: 'chimney', name: '煙突', cat: '産業・測量', svg: '<rect x="-3" y="-2" width="6" height="9" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M0 -2C0 -5 4 -5 4 -8" fill="none" stroke="currentColor" stroke-width="1.5"/>' },
-  { id: 'radio_tower', name: '電波塔', cat: '産業・測量', svg: '<circle cx="0" cy="3" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M0 -1V-7L3 -5L6 -7" fill="none" stroke="currentColor" stroke-width="1.5"/>' },
-  { id: 'oil_well', name: '油井・ガス井', cat: '産業・測量', svg: '<rect x="-5" y="-5" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M-5 -5V-7.5M5 -5V-7.5M-5 5V7.5M5 5V7.5" stroke="currentColor" stroke-width="1.5"/>' },
-  { id: 'mine', name: '採鉱地', cat: '産業・測量', svg: '<path d="M-6 6L6 -6M6 6L-6 -6M-7 -4L-4 -7M7 -4L4 -7" stroke="currentColor" stroke-width="1.6"/>' },
-  { id: 'quarry', name: '採石地', cat: '産業・測量', svg: '<path d="M-7 5L7 -3M-7 1L5 -6M-3 6L7 0" stroke="currentColor" stroke-width="1.5"/>' },
-  { id: 'windmill', name: '風車', cat: '産業・測量', svg: '<circle cx="0" cy="-2" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M0 -4V-8M1.7 -1L6 2M-1.7 -1L-6 2M0 0V7M-4 7H4" stroke="currentColor" stroke-width="1.5"/>' },
   { id: 'airport', name: '空港', cat: '交通・港湾', svg: '<path d="M0 -7V7M-7 -1L0 -3L7 -1M-3 5L0 4L3 5" fill="none" stroke="currentColor" stroke-width="1.8"/>' },
-  { id: 'lighthouse', name: '灯台', cat: '交通・港湾', svg: '<circle cx="0" cy="0" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="0" cy="0" r="1.2" fill="currentColor"/><path d="M0 -8V-5M0 5V8M-8 0H-5M5 0H8M-5.5 -5.5L-3.5 -3.5M5.5 -5.5L3.5 -3.5M-5.5 5.5L-3.5 3.5M5.5 5.5L3.5 3.5" stroke="currentColor" stroke-width="1.3"/>' },
+  { id: 'lighthouse', name: '灯台', cat: '交通・港湾', svg: '<circle cx="0" cy="0" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="0" cy="0" r="1.2" fill="currentColor"/><path d="M0 -8V-5M0 5V8M-8 0H-5M5 0H8" stroke="currentColor" stroke-width="1.3"/>' },
   { id: 'ferry', name: '渡船（フェリー）', cat: '交通・港湾', svg: '<path d="M-4 6V-2A4 6 0 0 1 4 -2V6ZM-4 2H4" fill="none" stroke="currentColor" stroke-width="1.5"/>' },
   { id: 'major_port', name: '重要港', cat: '交通・港湾', svg: '<path d="M0 -7V6M-3 -4H3M-6 2C-6 6 6 6 6 2M-6 2L-7.5 3.5M6 2L7.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6"/>' },
-  { id: 'local_port', name: '地方港', cat: '交通・港湾', svg: '<path d="M0 -6V6M-5 2C-5 6 5 6 5 2M-2 -5H2" fill="none" stroke="currentColor" stroke-width="1.6"/>' },
-  { id: 'fishing_port', name: '漁港', cat: '交通・港湾', svg: '<path d="M0 -6V6M-5 2C-5 6 5 6 5 2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="0" cy="-6" r="1.5" fill="currentColor"/>' },
   { id: 'onsen', name: '温泉', cat: '自然・植生', svg: '<ellipse cx="0" cy="4.5" rx="6.5" ry="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M-3.5 2C-4.5 -1 -2.5 -3 -3.5 -6M0 2C-1 -1 1 -3 0 -6M3.5 2C2.5 -1 4.5 -3 3.5 -6" fill="none" stroke="currentColor" stroke-width="1.5"/>' },
-  { id: 'tunnel_mouth', name: '坑口・洞口', cat: '自然・植生', svg: '<path d="M-6 3A6 6 0 0 1 6 3" fill="none" stroke="currentColor" stroke-width="1.8"/>' },
-  { id: 'crater', name: '噴火口・噴気孔', cat: '自然・植生', svg: '<ellipse cx="0" cy="4" rx="5.5" ry="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M-2 1C-2 -2 3 -2 3 -5M-3 -5H4" fill="none" stroke="currentColor" stroke-width="1.4"/>' },
-  { id: 'stone_steps', name: '石段', cat: '自然・植生', svg: '<path d="M-7 -2.5H7M-7 2.5H7M-5 -2.5V2.5M-1.5 -2.5V2.5M1.5 -2.5V2.5M5 -2.5V2.5" stroke="currentColor" stroke-width="1.5"/>' },
   { id: 'rice_field', name: '田', cat: '自然・植生', svg: '<path d="M-2.5 -5V5M2.5 -5V5" stroke="currentColor" stroke-width="1.8"/>' },
   { id: 'field', name: '畑', cat: '自然・植生', svg: '<path d="M-5 -3L0 3L5 -3" fill="none" stroke="currentColor" stroke-width="1.8"/>' },
   { id: 'orchard', name: '果樹園', cat: '自然・植生', svg: '<circle cx="0" cy="2" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M0 -2.5V-6.5" stroke="currentColor" stroke-width="1.6"/>' },
-  { id: 'tea_field', name: '茶畑', cat: '自然・植生', svg: '<circle cx="0" cy="-3.5" r="1.8" fill="currentColor"/><circle cx="-4" cy="3" r="1.8" fill="currentColor"/><circle cx="4" cy="3" r="1.8" fill="currentColor"/>' },
-  { id: 'broadleaf', name: '広葉樹林', cat: '自然・植生', svg: '<circle cx="0" cy="0" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 0V5" stroke="currentColor" stroke-width="1.5"/>' },
-  { id: 'mulberry', name: '桑畑', cat: '自然・植生', svg: '<path d="M-4.5 -5L0 0L4.5 -5M0 0V6M-2 6H2" fill="none" stroke="currentColor" stroke-width="1.6"/>' },
   { id: 'conifer', name: '針葉樹林', cat: '自然・植生', svg: '<path d="M-4 5L0 -6L4 5M-5.5 5H5.5" fill="none" stroke="currentColor" stroke-width="1.5"/>' },
-  { id: 'pine', name: 'ハイマツ地', cat: '自然・植生', svg: '<path d="M0 -6V5M-4 1L0 5L4 1" fill="none" stroke="currentColor" stroke-width="1.6"/>' },
-  { id: 'bamboo', name: '竹林', cat: '自然・植生', svg: '<path d="M0 -6V6M-5 -1L0 -6L5 -1" fill="none" stroke="currentColor" stroke-width="1.6"/>' },
-  { id: 'sasa', name: '笹地', cat: '自然・植生', svg: '<path d="M0 -5V6M-4 -1L0 -5L4 -1" fill="none" stroke="currentColor" stroke-width="1.6"/>' },
-  { id: 'palm', name: 'ヤシ科樹林', cat: '自然・植生', svg: '<path d="M-6 -4C-2 -6 2 -6 6 -4M0 -5V6M-3 6H3" fill="none" stroke="currentColor" stroke-width="1.5"/>' },
-  { id: 'wasteland', name: '荒地', cat: '自然・植生', svg: '<path d="M-5 4V-1M0 4V-6M5 4V-1" stroke="currentColor" stroke-width="1.6"/>' },
-  { id: 'waterfall_s', name: '滝（小）', cat: '自然・植生', svg: '<path d="M-4 -2H4M-3 3H-1M1 3H3" stroke="currentColor" stroke-width="2"/>' },
-  { id: 'waterfall_l', name: '滝（大）', cat: '自然・植生', svg: '<path d="M-7 -3H7M-5 2H-3M0 2H2M5 2H7M-2 5H0M3 5H5" stroke="currentColor" stroke-width="1.8"/>' }
+  { id: 'broadleaf', name: '広葉樹林', cat: '自然・植生', svg: '<circle cx="0" cy="0" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 0V5" stroke="currentColor" stroke-width="1.5"/>' }
 ];
 
+// まっぷる風配色＋標高段彩＋町名エリア
 export const TERRAIN_TYPES = {
-  sea: { name: '海・水域', color: '#bae6fd', stroke: '#38bdf8' },
-  plain: { name: '平野', color: '#ecfccb', stroke: '#a3e635' },
-  hill: { name: '丘陵・台地', color: '#fef08a', stroke: '#eab308' },
-  mountain: { name: '山地・標高高', color: '#fed7aa', stroke: '#f97316' },
-  urban: { name: '市街地', color: '#fecdd3', stroke: '#fb7185' }
+  sea:      { name: '海・水域',       color: '#bfe4f7', stroke: '#6cbce6' },
+  plain:    { name: '低地・平野',     color: '#f2f7e4', stroke: '#cde0a8' },
+  park:     { name: '緑地・公園',     color: '#d4edc9', stroke: '#95cf80' },
+  urban:    { name: '市街地',         color: '#f7ece6', stroke: '#e5cfc2' },
+  hill:     { name: '台地・丘陵',     color: '#f8f0c6', stroke: '#e2ce74' },
+  mountain: { name: '低山（標高高）', color: '#f3dec0', stroke: '#d8b27c' },
+  high_mt:  { name: '高山（標高最高）', color: '#e6c9a8', stroke: '#c49664' },
+  district: { name: '町名・丁目エリア', color: '#fef9c3', stroke: '#eab308', isDistrict: true }
 };
 
-// Adobe Fonts (kitId: gat1pnm) フォント定義
 export const FONT_OPTIONS = [
   { id: 'default', label: '標準（Noto / Inter）', family: "'Inter', 'Noto Sans JP', sans-serif", weights: [400, 700] },
   { id: 'hiragino_kaku', label: 'ヒラギノ角ゴ ProN', family: '"hiragino-kaku-gothic-pron", sans-serif', weights: [300, 600] },
