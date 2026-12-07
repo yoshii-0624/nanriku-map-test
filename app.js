@@ -1313,12 +1313,17 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
       }
     }
 
-    const vEl = target?.closest?.('.vertex-handle');
-    if (vEl) {
-      const id = vEl.dataset.itemId, idx = +vEl.dataset.vertexIndex;
-      state.selectedVertexIdx = idx;
-      draggingVertex = { id, index: idx };
-      updateSelectionBars(); renderDraftLayer(); return;
+    if (sel && Array.isArray(sel.points) && state.vertexMode === 'move' && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin)) {
+      let nearIdx = -1, nearDist = Infinity;
+      sel.points.forEach((p, i) => {
+        const d = Math.hypot(world.x - p.x, world.y - p.y);
+        if (d < nearDist) { nearDist = d; nearIdx = i; }
+      });
+      if (nearDist < 28 / state.zoom) {
+        state.selectedVertexIdx = nearIdx;
+        draggingVertex = { id: sel.id, index: nearIdx };
+        updateSelectionBars(); renderDraftLayer(); return;
+      }
     }
 
     const selEl = target?.closest?.('.selectable-item');
@@ -1336,8 +1341,6 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
         if (wasAlreadySelected && state.pointMoveUnlocked) {
           draggingItem = { id, kind: 'point', startX: world.x, startY: world.y, origX: it.x, origY: it.y, moved: false };
         }
-      } else if (it && Array.isArray(it.points) && state.vertexMode === 'move' && ((it.type !== 'terrain' && it.type !== 'river') || state.isAdmin)) {
-        startLineShiftDrag(it, world);
       }
       updateSelectionBars(); renderAll(); renderRightPanel();
       if (window.innerWidth < 768) openMobilePanel();
