@@ -23,6 +23,8 @@ const state = {
   vertexMode: 'move',
   pointMoveUnlocked: false,
   selectedVertexIdx: null,
+  eyedropperCallback: null,
+  isExporting: false,
   zoom: 1, panX: 200, panY: 180,
   isAdmin: false, adminPwd: 'admin',
   snapEnabled: true, lodEnabled: true, dragBaseMode: false,
@@ -106,6 +108,73 @@ function updateCurrentMapHeader() {
   const entry = state.mapRegistry[state.roomId];
   document.getElementById('currentMapTitle').textContent = entry?.title || state.roomId;
   try { const u = new URL(location.href); u.searchParams.set('map', state.roomId); history.replaceState(null, '', u.toString()); } catch (e) {}
+}
+
+// ==================== カラーピッカー＋コード＋スポイト ====================
+function normalizeHex(val) {
+  let v = String(val || '').trim();
+  if (!v.startsWith('#')) v = '#' + v;
+  if (/^#[0-9a-fA-F]{3}$/.test(v)) v = '#' + v[1]+v[1]+v[2]+v[2]+v[3]+v[3];
+  return /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : null;
+}
+
+function renderColorControl(id, label, value) {
+  const hex = normalizeHex(value) || '#1e293b';
+  return `
+    <div class="block">
+      <span class="text-slate-500 text-[11px]">${label}</span>
+      <div class="flex items-center gap-1 mt-0.5">
+        <input id="${id}" type="color" value="${hex}" class="w-8 h-8 rounded border border-slate-300 cursor-pointer shrink-0 p-0.5 bg-white"/>
+        <input id="${id}_hex" type="text" value="${hex.toUpperCase()}" maxlength="7" spellcheck="false" class="w-full min-w-0 px-1.5 py-1 border border-slate-300 rounded-lg font-mono text-[11px] bg-white uppercase"/>
+        <button type="button" id="${id}_drop" title="スポイトで色を取得" class="w-8 h-8 rounded-lg border border-slate-300 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-400 flex items-center justify-center shrink-0 text-slate-600">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 5l-3-3-3 3 3 3 3-3z"/><path d="M14 7L4 17v3h3L17 10"/><path d="M11 4l9 9"/></svg>
+        </button>
+      </div>
+    </div>`;
+}
+
+function bindColorControl(id, onChange) {
+  const picker = document.getElementById(id);
+  const hexIn = document.getElementById(`${id}_hex`);
+  const dropBtn = document.getElementById(`${id}_drop`);
+  if (!picker || !hexIn || !dropBtn) return;
+
+  const apply = (val) => {
+    const norm = normalizeHex(val);
+    if (!norm) return;
+    picker.value = norm;
+    hexIn.value = norm.toUpperCase();
+    onChange(norm);
+  };
+  picker.oninput = e => apply(e.target.value);
+  hexIn.onchange = e => {
+    const norm = normalizeHex(e.target.value);
+    if (norm) apply(norm);
+    else hexIn.value = picker.value.toUpperCase();
+  };
+  dropBtn.onclick = async () => {
+    if ('EyeDropper' in window) {
+      try {
+        const res = await new window.EyeDropper().open();
+        if (res?.sRGBHex) { apply(res.sRGBHex); showToast(`色 ${res.sRGBHex.toUpperCase()} を取得しました`); }
+        return;
+      } catch (e) { return; }
+    }
+    state.eyedropperCallback = (hex) => {
+      apply(hex);
+      state.eyedropperCallback = null;
+      showToast(`色 ${hex.toUpperCase()} をコピーしました`);
+    };
+    if (window.innerWidth < 768) closeMobilePanel();
+    showToast('地図上の線・駅・文字をタップして色を吸い取ってください', 3500);
+  };
+}
+
+function pickColorFromItem(it) {
+  if (!it) return null;
+  if (it.color) return normalizeHex(it.color);
+  if (it.type === 'terrain') return normalizeHex((TERRAIN_TYPES[it.terrainType] || TERRAIN_TYPES.plain).color);
+  return null;
 }
 
 // ==================== ベジェ曲線 ====================
@@ -373,7 +442,7 @@ function updateSelectionBars() {
     pBar.classList.remove('hidden');
     const btn = document.getElementById('pointMoveToggleBtn');
     if (state.pointMoveUnlocked) {
-      btn.textContent = '移動ON（ドラッグで動かせます）';
+      btn.textContent = '移動ON（画面をドラッグで移動）';
       btn.className = 'px-2.5 py-1 rounded-lg bg-sky-600 text-white font-bold text-[11px] shadow transition';
     } else {
       btn.textContent = '位置固定中（タップで移動ON）';
@@ -513,7 +582,7 @@ function renderRoads() {
     gB.appendChild(createSvg('path', { d, fill:'none', stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.borderColor||'#334155'), 'stroke-width': (it.width||6) + (isSel ? 5 : 2.6), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
     gF.appendChild(createSvg('path', { d, fill:'none', stroke: it.color||'#f59e0b', 'stroke-width': it.width||6, 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
     if (it.roadType === 'expressway') gF.appendChild(createSvg('path', { d, fill:'none', stroke:'#ffffff', 'stroke-width':1.2, 'stroke-dasharray':'6 6', opacity:0.85 }));
-    gH.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class:'selectable-item', style: isSel && (state.vertexMode === 'move' || state.vertexMode === 'shift') ? 'cursor:move' : 'cursor:pointer' }));
+    gH.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class:'selectable-item', style: isSel && state.vertexMode === 'shift' ? 'cursor:move' : 'cursor:pointer' }));
   });
   g.append(gB, gF, gH);
 }
@@ -528,7 +597,7 @@ function renderRails() {
     gMain.appendChild(createSvg('path', { d, fill:'none', stroke: it.color||'#1e293b', 'stroke-width': w, 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
     if (it.jnr) gMain.appendChild(createSvg('path', { d, fill:'none', stroke:'#ffffff', 'stroke-width': Math.max(1.8, w - 2.2), 'stroke-dasharray': `${w * 2.2} ${w * 2.2}` }));
     else if (it.doubleLine) gMain.appendChild(createSvg('path', { d, fill:'none', stroke:'#ffffff', 'stroke-width': Math.max(1.4, w * 0.38) }));
-    gHit.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': Math.max(24, w + 16), 'data-id': it.id, class:'selectable-item', style: isSel && (state.vertexMode === 'move' || state.vertexMode === 'shift') ? 'cursor:move' : 'cursor:pointer' }));
+    gHit.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': Math.max(24, w + 16), 'data-id': it.id, class:'selectable-item', style: isSel && state.vertexMode === 'shift' ? 'cursor:move' : 'cursor:pointer' }));
   });
   g.append(gHalo, gMain, gHit);
 }
@@ -541,17 +610,17 @@ function renderLayer(type) {
     if (type === 'terrain') {
       const tDef = TERRAIN_TYPES[it.terrainType] || TERRAIN_TYPES.plain;
       const d = (it.rings || [it.points]).map(r => buildPathD(r, false, true)).join(' ');
-      g.appendChild(createSvg('path', { d, fill: tDef.color, 'fill-rule':'evenodd', stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : tDef.stroke, 'stroke-width': isSel ? 3 : 1.2, opacity: 0.78, 'data-id': it.id, class: state.isAdmin ? 'selectable-item' : '', 'pointer-events': state.isAdmin ? 'all' : 'none', style: state.isAdmin && isSel ? 'cursor:move' : '' }));
+      g.appendChild(createSvg('path', { d, fill: tDef.color, 'fill-rule':'evenodd', stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : tDef.stroke, 'stroke-width': isSel ? 3 : 1.2, opacity: 0.78, 'data-id': it.id, class: state.isAdmin ? 'selectable-item' : '', 'pointer-events': state.isAdmin ? 'all' : 'none', style: state.isAdmin && isSel && state.vertexMode === 'shift' ? 'cursor:move' : '' }));
     } else if (type === 'river') {
       const d = buildPathD(it.points, it.curved);
       g.appendChild(createSvg('path', { d, fill:'none', stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.color||'#38bdf8'), 'stroke-width': (it.width||6) + (isSel ? 3 : 0), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-      g.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class: state.isAdmin ? 'selectable-item' : '', 'pointer-events': state.isAdmin ? 'all' : 'none', style: state.isAdmin && isSel ? 'cursor:move' : '' }));
+      g.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class: state.isAdmin ? 'selectable-item' : '', 'pointer-events': state.isAdmin ? 'all' : 'none', style: state.isAdmin && isSel && state.vertexMode === 'shift' ? 'cursor:move' : '' }));
     } else if (type === 'boundary') {
       const d = buildPathD(it.points, it.curved), w = it.width || 2.5;
       if (isSel) g.appendChild(createSvg('path', { d, fill:'none', stroke: state.vertexMode === 'shift' ? '#0284c7' : '#6366f1', 'stroke-width': w + 5, opacity: 0.4 }));
       g.appendChild(createSvg('path', { d, fill:'none', stroke: it.color||'#64748b', 'stroke-width': w, 'stroke-dasharray': it.dash || '' }));
       if (it.doubleLine) g.appendChild(createSvg('path', { d, fill:'none', stroke:'#ffffff', 'stroke-width': Math.max(1, w * 0.4) }));
-      g.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': 24, 'data-id': it.id, class:'selectable-item', style: isSel ? 'cursor:move' : 'cursor:pointer' }));
+      g.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': 24, 'data-id': it.id, class:'selectable-item', style: isSel && state.vertexMode === 'shift' ? 'cursor:move' : 'cursor:pointer' }));
     } else if (type === 'station') {
       const sg = createSvg('g', { transform: `translate(${it.x}, ${it.y})`, 'data-id': it.id, class:'selectable-item', style: isSel && state.pointMoveUnlocked ? 'cursor:move' : 'cursor:pointer' });
       const color = it.color || '#1e293b', name = it.name || '駅';
@@ -687,7 +756,7 @@ function renderDraftLayer() {
       const isSelV = state.vertexMode === 'move' && state.selectedVertexIdx === i;
       const isDelMode = state.vertexMode === 'delete';
       const vg = createSvg('g', { class: 'vertex-handle', 'data-item-id': sel.id, 'data-vertex-index': i, style: isDelMode ? 'cursor:pointer' : 'cursor:move' });
-      vg.appendChild(createSvg('circle', { cx: p.x, cy: p.y, r: 14 / z, fill: 'transparent' }));
+      vg.appendChild(createSvg('circle', { cx: p.x, cy: p.y, r: 16 / z, fill: 'transparent' }));
       vg.appendChild(createSvg('circle', { cx: p.x, cy: p.y, r: (isSelV ? 7.5 : 6) / z, fill: isDelMode ? '#ffe4e6' : (isSelV ? '#f97316' : '#ffffff'), stroke: isDelMode ? '#e11d48' : (isSelV ? '#ffffff' : '#2563eb'), 'stroke-width': 2.2 / z }));
       if (isDelMode) {
         const xTxt = createSvg('text', { x: p.x, y: p.y, 'text-anchor': 'middle', 'dominant-baseline': 'central', fill: '#e11d48', 'font-size': 9 / z, 'font-weight': 900, 'pointer-events': 'none' });
@@ -702,7 +771,7 @@ function renderDraftLayer() {
   }
 }
 
-// ==================== 画像書き出し機能 ====================
+// ==================== 画像書き出し機能（軽量化・クラッシュ防止） ====================
 function getContentBounds() {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   const addPt = (x, y, pad = 60) => {
@@ -718,68 +787,107 @@ function getContentBounds() {
 }
 
 function exportMapImage() {
-  const scope = document.getElementById('expScope').value;
-  const format = document.getElementById('expFormat').value;
-  const scale = +document.getElementById('expScale').value || 2;
-  const quality = (+document.getElementById('expQuality').value || 92) / 100;
-  const hideGrid = document.getElementById('expHideGrid').checked;
-  const hideBase = document.getElementById('expHideBase').checked;
+  if (state.isExporting) return;
+  const btn = document.getElementById('exportImageBtn');
+  state.isExporting = true;
+  btn.disabled = true;
+  btn.textContent = '画像を作成中...';
 
-  const r = svgEl.getBoundingClientRect();
-  const box = scope === 'all'
-    ? getContentBounds()
-    : { x: -state.panX / state.zoom, y: -state.panY / state.zoom, w: r.width / state.zoom, h: r.height / state.zoom };
-
-  const clone = svgEl.cloneNode(true);
-  clone.setAttribute('xmlns', svgNS);
-  clone.setAttribute('width', Math.round(box.w));
-  clone.setAttribute('height', Math.round(box.h));
-  clone.setAttribute('viewBox', `${box.x} ${box.y} ${box.w} ${box.h}`);
-
-  const cVp = clone.getElementById('viewport');
-  cVp.setAttribute('transform', '');
-  const cGrid = clone.getElementById('gridRect');
-  if (cGrid && (hideGrid || !document.getElementById('gridToggle').checked)) cGrid.remove();
-  const cBase = clone.getElementById('layer-baseimage');
-  if (cBase && hideBase) cBase.remove();
-  const cDraft = clone.getElementById('layer-draft');
-  if (cDraft) cDraft.remove();
-
-  const bgRect = createSvg('rect', { x: box.x - 100, y: box.y - 100, width: box.w + 200, height: box.h + 200, fill: '#eef5f9' });
-  cVp.insertBefore(bgRect, cVp.firstChild);
-
-  const svgStr = new XMLSerializer().serializeToString(clone);
-  if (format === 'svg') {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
-    a.download = `${state.roomId}_map.svg`; a.click();
-    showToast('SVG画像を保存しました'); return;
-  }
-
-  const img = new Image();
-  const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
-  img.onload = () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(box.w * scale));
-    canvas.height = Math.max(1, Math.round(box.h * scale));
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#eef5f9';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    URL.revokeObjectURL(url);
-
-    const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
-    canvas.toBlob(blob => {
-      if (!blob) { showToast('画像生成に失敗しました'); return; }
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `${state.roomId}_${scale}x.${format === 'jpeg' ? 'jpg' : 'png'}`;
-      a.click();
-      showToast(`${format.toUpperCase()}（${scale}倍）を保存しました`);
-    }, mime, quality);
+  const resetBtn = () => {
+    state.isExporting = false;
+    btn.disabled = false;
+    btn.textContent = '画像をダウンロード';
   };
-  img.onerror = () => { URL.revokeObjectURL(url); showToast('画像変換に失敗しました'); };
-  img.src = url;
+
+  setTimeout(() => {
+    try {
+      const scope = document.getElementById('expScope').value;
+      const format = document.getElementById('expFormat').value;
+      let scale = +document.getElementById('expScale').value || 2;
+      const quality = (+document.getElementById('expQuality').value || 92) / 100;
+      const hideGrid = document.getElementById('expHideGrid').checked;
+      const hideBase = document.getElementById('expHideBase').checked;
+
+      const r = svgEl.getBoundingClientRect();
+      const box = scope === 'all'
+        ? getContentBounds()
+        : { x: -state.panX / state.zoom, y: -state.panY / state.zoom, w: r.width / state.zoom, h: r.height / state.zoom };
+
+      const clone = svgEl.cloneNode(true);
+      clone.setAttribute('xmlns', svgNS);
+      clone.setAttribute('width', Math.round(box.w));
+      clone.setAttribute('height', Math.round(box.h));
+      clone.setAttribute('viewBox', `${box.x} ${box.y} ${box.w} ${box.h}`);
+
+      const cVp = clone.getElementById('viewport');
+      cVp.setAttribute('transform', '');
+      const cGrid = clone.getElementById('gridRect');
+      if (cGrid && (hideGrid || !document.getElementById('gridToggle').checked)) cGrid.remove();
+      const cBase = clone.getElementById('layer-baseimage');
+      if (cBase && hideBase) cBase.remove();
+      const cDraft = clone.getElementById('layer-draft');
+      if (cDraft) cDraft.remove();
+
+      const bgRect = createSvg('rect', { x: box.x - 100, y: box.y - 100, width: box.w + 200, height: box.h + 200, fill: '#eef5f9' });
+      cVp.insertBefore(bgRect, cVp.firstChild);
+
+      const svgStr = new XMLSerializer().serializeToString(clone);
+      if (format === 'svg') {
+        const a = document.createElement('a');
+        const blobUrl = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
+        a.href = blobUrl; a.download = `${state.roomId}_map.svg`; a.click();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+        showToast('SVG画像を保存しました'); resetBtn(); return;
+      }
+
+      const maxDim = window.innerWidth < 768 ? 2560 : 4096;
+      let outW = Math.max(1, Math.round(box.w * scale));
+      let outH = Math.max(1, Math.round(box.h * scale));
+      let capped = false;
+      if (outW > maxDim || outH > maxDim) {
+        const ratio = maxDim / Math.max(outW, outH);
+        outW = Math.max(1, Math.round(outW * ratio));
+        outH = Math.max(1, Math.round(outH * ratio));
+        capped = true;
+      }
+
+      const img = new Image();
+      const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = outW; canvas.height = outH;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#eef5f9';
+          ctx.fillRect(0, 0, outW, outH);
+          ctx.drawImage(img, 0, 0, outW, outH);
+          URL.revokeObjectURL(url);
+
+          const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+          canvas.toBlob(blob => {
+            if (!blob) { showToast('画像生成に失敗しました'); resetBtn(); return; }
+            const a = document.createElement('a');
+            const dlUrl = URL.createObjectURL(blob);
+            a.href = dlUrl;
+            a.download = `${state.roomId}_${outW}x${outH}.${format === 'jpeg' ? 'jpg' : 'png'}`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
+            showToast(capped ? `安全サイズ(${outW}×${outH})に調整して保存しました` : `${format.toUpperCase()}（${outW}×${outH}）を保存しました`);
+            resetBtn();
+          }, mime, quality);
+        } catch (err) {
+          URL.revokeObjectURL(url);
+          showToast('画像サイズが大きすぎるため失敗しました');
+          resetBtn();
+        }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); showToast('画像変換に失敗しました'); resetBtn(); };
+      img.src = url;
+    } catch (e) {
+      showToast('画像書き出しでエラーが発生しました');
+      resetBtn();
+    }
+  }, 40);
 }
 
 // ==================== 右（スマホ下）パネル ====================
@@ -812,9 +920,9 @@ function renderRightPanel() {
         <div class="font-bold text-slate-800">操作ガイド</div>
         <ul class="list-disc pl-4 space-y-1 text-[11px]">
           <li><b>自動選択</b>：作成ツール中でも、置いた駅・線・文字を押すと自動で選択編集になります</li>
-          <li><b>線・道路の全体移動</b>：選択して上の <b>「全体を移動」</b> を押してドラッグ</li>
-          <li><b>記号・駅・文字の固定</b>：選択しただけでは動きません。上の <b>「位置固定中」</b> から移動ONに切替</li>
-          <li><b>画像保存</b>：「レイヤー・画像保存」タブからPNG/JPEG/SVGで書き出せます</li>
+          <li><b>頂点の移動</b>：線を選択し、頂点（○）の近くをドラッグして移動</li>
+          <li><b>線・道路の全体移動</b>：上の <b>「全体を移動」</b> を押してドラッグ</li>
+          <li><b>記号・駅・文字の移動</b>：上の <b>「位置固定中」</b> を押して青色（移動ON）にして画面をドラッグ</li>
         </ul>
       </div>`;
     return;
@@ -838,10 +946,8 @@ function renderDraftEditorHTML(tool) {
       <button class="rail-preset py-1 rounded border bg-slate-50 font-semibold" data-p="subway">地下鉄（青）</button>
     </div>
     <label class="block"><span class="text-slate-500">路線名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
-    <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">色</span><input id="d_color" type="color" value="${d.color}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="2" max="12" value="${d.width}" class="w-full mt-2 accent-indigo-600"/></label>
-    </div>
+    ${renderColorControl('d_color', '路線カラー', d.color)}
+    <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="2" max="12" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_jnr" type="checkbox" ${d.jnr?'checked':''} class="accent-indigo-600"/><span>国鉄線（白黒模様）</span></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_double" type="checkbox" ${d.doubleLine?'checked':''} class="accent-indigo-600"/><span>二重線</span></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -866,7 +972,8 @@ function renderDraftEditorHTML(tool) {
       </div>
     </div>
     <div class="grid grid-cols-4 gap-1">${['right','left','top','bottom'].map(p => `<button class="st-pos py-1 rounded border ${d.labelPos===p?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-p="${p}">${{right:'右',left:'左',top:'上',bottom:'下'}[p]}</button>`).join('')}</div>
-    <div class="flex items-center justify-between"><label class="flex items-center gap-1.5"><input id="d_major" type="checkbox" ${d.major?'checked':''} class="accent-indigo-600"/><span>主要駅</span></label><input id="d_color" type="color" value="${d.color}" class="w-10 h-7 rounded border"/></div>`;
+    ${renderColorControl('d_color', '色', d.color)}
+    <label class="flex items-center gap-1.5"><input id="d_major" type="checkbox" ${d.major?'checked':''} class="accent-indigo-600"/><span>主要駅（ズームアウト時も表示）</span></label>`;
 
   if (tool === 'road') return `
     <div class="font-bold text-slate-800">道路を引く</div>
@@ -877,11 +984,9 @@ function renderDraftEditorHTML(tool) {
       <button class="road-preset py-1 rounded border bg-slate-50 font-semibold" data-p="local">一般道</button>
     </div>
     <label class="block"><span class="text-slate-500">道路名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
-    <div class="grid grid-cols-3 gap-1.5">
-      <label class="block"><span class="text-slate-500">中身色</span><input id="d_color" type="color" value="${d.color}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">縁色</span><input id="d_border" type="color" value="${d.borderColor}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">太さ(<span id="d_width_v">${d.width}</span>)</span><input id="d_width" type="range" min="2" max="14" value="${d.width}" class="w-full mt-2 accent-indigo-600"/></label>
-    </div>
+    ${renderColorControl('d_color', '中身の色', d.color)}
+    ${renderColorControl('d_border', '縁の色', d.borderColor)}
+    <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="2" max="14" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
 
   if (tool === 'symbol') return `
@@ -890,20 +995,16 @@ function renderDraftEditorHTML(tool) {
     <label class="block"><span class="text-slate-500">施設名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('d_fontId', d.fontId)}</label>
     <div class="grid grid-cols-4 gap-1">${['right','left','top','bottom'].map(p => `<button class="sym-pos py-1 rounded border ${d.labelPos===p?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-p="${p}">${{right:'右',left:'左',top:'上',bottom:'下'}[p]}</button>`).join('')}</div>
-    <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">色</span><input id="d_color" type="color" value="${d.color}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">記号サイズ (<span id="d_size_v">${Math.round(d.size*100)}</span>%)</span><input id="d_size" type="range" min="0.6" max="2.5" step="0.1" value="${d.size}" class="w-full mt-2 accent-indigo-600"/></label>
-    </div>
+    ${renderColorControl('d_color', '色', d.color)}
+    <label class="block"><span class="text-slate-500">記号サイズ (<span id="d_size_v">${Math.round(d.size*100)}</span>%)</span><input id="d_size" type="range" min="0.6" max="2.5" step="0.1" value="${d.size}" class="w-full mt-1 accent-indigo-600"/></label>
     <label class="block"><span class="text-slate-500">文字サイズ (<span id="d_fs_v">${d.fontSize}</span>px)</span><input id="d_fontSize" type="range" min="8" max="36" value="${d.fontSize}" class="w-full mt-1 accent-indigo-600"/></label>`;
 
   if (tool === 'text') return `
     <div class="font-bold text-slate-800">文字を配置</div>
     <label class="block"><span class="text-slate-500">文字内容</span><input id="d_text" value="${esc(d.text)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('d_fontId', d.fontId)}</label>
-    <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">サイズ (<span id="d_size_v">${d.size}</span>px)</span><input id="d_size" type="range" min="9" max="48" value="${d.size}" class="w-full mt-2 accent-indigo-600"/></label>
-      <label class="block"><span class="text-slate-500">色</span><input id="d_color" type="color" value="${d.color}" class="w-full h-8 mt-0.5 rounded border"/></label>
-    </div>
+    ${renderColorControl('d_color', '文字色', d.color)}
+    <label class="block"><span class="text-slate-500">サイズ (<span id="d_size_v">${d.size}</span>px)</span><input id="d_size" type="range" min="9" max="48" value="${d.size}" class="w-full mt-1 accent-indigo-600"/></label>
     <div class="flex gap-1.5">
       <button id="d_bold" class="flex-1 py-1.5 rounded border font-bold ${d.bold?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">B 太字</button>
       <button id="d_italic" class="flex-1 py-1.5 rounded border italic ${d.italic?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">I 斜体</button>
@@ -917,10 +1018,8 @@ function renderDraftEditorHTML(tool) {
   if (tool === 'boundary') return `
     <div class="font-bold text-slate-800">境界線・自由線を引く</div>
     <label class="block"><span class="text-slate-500">名称</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
-    <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">色</span><input id="d_color" type="color" value="${d.color}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>)</span><input id="d_width" type="range" min="1" max="10" step="0.5" value="${d.width}" class="w-full mt-2 accent-indigo-600"/></label>
-    </div>
+    ${renderColorControl('d_color', '線の色', d.color)}
+    <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>)</span><input id="d_width" type="range" min="1" max="10" step="0.5" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
     <select id="d_dash" class="w-full px-2 py-1.5 border rounded-lg bg-white">
       <option value="" ${d.dash===''?'selected':''}>実線</option><option value="8 5" ${d.dash==='8 5'?'selected':''}>破線</option>
       <option value="8 4 2 4" ${d.dash==='8 4 2 4'?'selected':''}>一点鎖線</option><option value="12 4 2 4 2 4" ${d.dash==='12 4 2 4 2 4'?'selected':''}>二点鎖線</option>
@@ -936,10 +1035,8 @@ function renderDraftEditorHTML(tool) {
   if (tool === 'river') return `
     <div class="font-bold text-indigo-800">【管理者】河川を引く</div>
     <label class="block"><span class="text-slate-500">河川名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
-    <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">色</span><input id="d_color" type="color" value="${d.color}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">川幅 (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="2" max="24" value="${d.width}" class="w-full mt-2 accent-indigo-600"/></label>
-    </div>
+    ${renderColorControl('d_color', '川の色', d.color)}
+    <label class="block"><span class="text-slate-500">川幅 (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="2" max="24" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
   return '';
 }
@@ -952,7 +1049,7 @@ function bindDraftEditorEvents(tool) {
       Object.assign(d, m[b.dataset.p]); renderRightPanel();
     });
     byId('d_name').oninput = e => d.name = e.target.value;
-    byId('d_color').oninput = e => d.color = e.target.value;
+    bindColorControl('d_color', c => d.color = c);
     byId('d_width').oninput = e => { d.width = +e.target.value; byId('d_width_v').textContent = d.width; };
     byId('d_jnr').onchange = e => d.jnr = e.target.checked;
     byId('d_double').onchange = e => d.doubleLine = e.target.checked;
@@ -967,16 +1064,16 @@ function bindDraftEditorEvents(tool) {
     byId('d_st_rot').oninput = e => { d.rotate = +e.target.value; byId('d_st_rot_v').textContent = d.rotate; };
     document.querySelectorAll('.d-st-rot-q').forEach(b => b.onclick = () => { d.rotate = +b.dataset.r; renderRightPanel(); });
     document.querySelectorAll('.st-pos').forEach(b => b.onclick = () => { d.labelPos = b.dataset.p; renderRightPanel(); });
+    bindColorControl('d_color', c => d.color = c);
     byId('d_major').onchange = e => d.major = e.target.checked;
-    byId('d_color').oninput = e => d.color = e.target.value;
   } else if (tool === 'road') {
     document.querySelectorAll('.road-preset').forEach(b => b.onclick = () => {
       const m = { expressway:{roadType:'expressway',color:'#16a34a',borderColor:'#14532d',width:7}, national:{roadType:'national',color:'#ef4444',borderColor:'#991b1b',width:5.5}, pref:{roadType:'pref',color:'#facc15',borderColor:'#a16207',width:4.5}, local:{roadType:'local',color:'#ffffff',borderColor:'#64748b',width:3.5} };
       Object.assign(d, m[b.dataset.p]); renderRightPanel();
     });
     byId('d_name').oninput = e => d.name = e.target.value;
-    byId('d_color').oninput = e => d.color = e.target.value;
-    byId('d_border').oninput = e => d.borderColor = e.target.value;
+    bindColorControl('d_color', c => d.color = c);
+    bindColorControl('d_border', c => d.borderColor = c);
     byId('d_width').oninput = e => { d.width = +e.target.value; byId('d_width_v').textContent = d.width; };
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   } else if (tool === 'symbol') {
@@ -985,14 +1082,14 @@ function bindDraftEditorEvents(tool) {
     byId('d_name').oninput = e => d.name = e.target.value;
     byId('d_fontId').onchange = e => d.fontId = e.target.value;
     document.querySelectorAll('.sym-pos').forEach(b => b.onclick = () => { d.labelPos = b.dataset.p; renderRightPanel(); });
-    byId('d_color').oninput = e => d.color = e.target.value;
+    bindColorControl('d_color', c => d.color = c);
     byId('d_size').oninput = e => { d.size = +e.target.value; byId('d_size_v').textContent = Math.round(d.size * 100); };
     byId('d_fontSize').oninput = e => { d.fontSize = +e.target.value; byId('d_fs_v').textContent = d.fontSize; };
   } else if (tool === 'text') {
     byId('d_text').oninput = e => d.text = e.target.value;
     byId('d_fontId').onchange = e => d.fontId = e.target.value;
+    bindColorControl('d_color', c => d.color = c);
     byId('d_size').oninput = e => { d.size = +e.target.value; byId('d_size_v').textContent = d.size; };
-    byId('d_color').oninput = e => d.color = e.target.value;
     byId('d_bold').onclick = () => { d.bold = !d.bold; renderRightPanel(); };
     byId('d_italic').onclick = () => { d.italic = !d.italic; renderRightPanel(); };
     byId('d_halo').onclick = () => { d.halo = !d.halo; renderRightPanel(); };
@@ -1000,7 +1097,7 @@ function bindDraftEditorEvents(tool) {
     byId('d_rotate').oninput = e => { d.rotate = +e.target.value; byId('d_rot_v').textContent = d.rotate; };
   } else if (tool === 'boundary') {
     byId('d_name').oninput = e => d.name = e.target.value;
-    byId('d_color').oninput = e => d.color = e.target.value;
+    bindColorControl('d_color', c => d.color = c);
     byId('d_width').oninput = e => { d.width = +e.target.value; byId('d_width_v').textContent = d.width; };
     byId('d_dash').onchange = e => d.dash = e.target.value;
     byId('d_double').onchange = e => d.doubleLine = e.target.checked;
@@ -1010,7 +1107,7 @@ function bindDraftEditorEvents(tool) {
     byId('d_merge').onchange = e => d.autoMerge = e.target.checked;
   } else if (tool === 'river') {
     byId('d_name').oninput = e => d.name = e.target.value;
-    byId('d_color').oninput = e => d.color = e.target.value;
+    bindColorControl('d_color', c => d.color = c);
     byId('d_width').oninput = e => { d.width = +e.target.value; byId('d_width_v').textContent = d.width; };
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   }
@@ -1020,10 +1117,8 @@ function renderSelectedEditorHTML(it) {
   let body = '';
   if (it.type === 'rail') body = `
     <label class="block"><span class="text-slate-500">路線名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
-    <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">色</span><input id="s_color" type="color" value="${it.color||'#1e293b'}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||5}</span>px)</span><input id="s_width" type="range" min="2" max="12" value="${it.width||5}" class="w-full mt-2 accent-indigo-600"/></label>
-    </div>
+    ${renderColorControl('s_color', '路線カラー', it.color||'#1e293b')}
+    <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||5}</span>px)</span><input id="s_width" type="range" min="2" max="12" value="${it.width||5}" class="w-full mt-1 accent-indigo-600"/></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_jnr" type="checkbox" ${it.jnr?'checked':''} class="accent-indigo-600"/><span>国鉄線</span></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_double" type="checkbox" ${it.doubleLine?'checked':''} class="accent-indigo-600"/><span>二重線</span></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1046,32 +1141,27 @@ function renderSelectedEditorHTML(it) {
       </div>
     </div>
     <div class="grid grid-cols-4 gap-1">${['right','left','top','bottom'].map(p => `<button class="s-st-pos py-1 rounded border ${(it.labelPos||'right')===p?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-p="${p}">${{right:'右',left:'左',top:'上',bottom:'下'}[p]}</button>`).join('')}</div>
-    <div class="flex items-center justify-between"><label class="flex items-center gap-1.5"><input id="s_major" type="checkbox" ${it.major?'checked':''} class="accent-indigo-600"/><span>主要駅</span></label><input id="s_color" type="color" value="${it.color||'#1e293b'}" class="w-10 h-7 rounded border"/></div>`;
+    ${renderColorControl('s_color', '色', it.color||'#1e293b')}
+    <label class="flex items-center gap-1.5"><input id="s_major" type="checkbox" ${it.major?'checked':''} class="accent-indigo-600"/><span>主要駅</span></label>`;
   else if (it.type === 'road') body = `
     <label class="block"><span class="text-slate-500">道路名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
-    <div class="grid grid-cols-3 gap-1.5">
-      <label class="block"><span class="text-slate-500">中身色</span><input id="s_color" type="color" value="${it.color||'#f59e0b'}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">縁色</span><input id="s_border" type="color" value="${it.borderColor||'#334155'}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">太さ(<span id="s_width_v">${it.width||6}</span>)</span><input id="s_width" type="range" min="2" max="14" value="${it.width||6}" class="w-full mt-2 accent-indigo-600"/></label>
-    </div>
+    ${renderColorControl('s_color', '中身の色', it.color||'#f59e0b')}
+    ${renderColorControl('s_border', '縁の色', it.borderColor||'#334155')}
+    <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||6}</span>px)</span><input id="s_width" type="range" min="2" max="14" value="${it.width||6}" class="w-full mt-1 accent-indigo-600"/></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
   else if (it.type === 'symbol') body = `
     ${renderSymbolPicker(it.symbolId, 'sel-sym-btn')}
     <label class="block"><span class="text-slate-500">施設名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('s_fontId', it.fontId)}</label>
     <div class="grid grid-cols-4 gap-1">${['right','left','top','bottom'].map(p => `<button class="s-sym-pos py-1 rounded border ${(it.labelPos||'right')===p?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-p="${p}">${{right:'右',left:'左',top:'上',bottom:'下'}[p]}</button>`).join('')}</div>
-    <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">色</span><input id="s_color" type="color" value="${it.color||'#1e293b'}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">記号サイズ (<span id="s_size_v">${Math.round((it.size||1)*100)}</span>%)</span><input id="s_size" type="range" min="0.6" max="2.5" step="0.1" value="${it.size||1}" class="w-full mt-2 accent-indigo-600"/></label>
-    </div>
+    ${renderColorControl('s_color', '色', it.color||'#1e293b')}
+    <label class="block"><span class="text-slate-500">記号サイズ (<span id="s_size_v">${Math.round((it.size||1)*100)}</span>%)</span><input id="s_size" type="range" min="0.6" max="2.5" step="0.1" value="${it.size||1}" class="w-full mt-1 accent-indigo-600"/></label>
     <label class="block"><span class="text-slate-500">文字サイズ (<span id="s_fs_v">${it.fontSize||12}</span>px)</span><input id="s_fontSize" type="range" min="8" max="36" value="${it.fontSize||12}" class="w-full mt-1 accent-indigo-600"/></label>`;
   else if (it.type === 'text') body = `
     <label class="block"><span class="text-slate-500">文字内容</span><input id="s_text" value="${esc(it.text)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('s_fontId', it.fontId)}</label>
-    <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">サイズ (<span id="s_size_v">${it.size||16}</span>px)</span><input id="s_size" type="range" min="9" max="48" value="${it.size||16}" class="w-full mt-2 accent-indigo-600"/></label>
-      <label class="block"><span class="text-slate-500">色</span><input id="s_color" type="color" value="${it.color||'#1e293b'}" class="w-full h-8 mt-0.5 rounded border"/></label>
-    </div>
+    ${renderColorControl('s_color', '文字色', it.color||'#1e293b')}
+    <label class="block"><span class="text-slate-500">サイズ (<span id="s_size_v">${it.size||16}</span>px)</span><input id="s_size" type="range" min="9" max="48" value="${it.size||16}" class="w-full mt-1 accent-indigo-600"/></label>
     <div class="flex gap-1.5">
       <button id="s_bold" class="flex-1 py-1.5 rounded border font-bold ${it.bold?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">B 太字</button>
       <button id="s_italic" class="flex-1 py-1.5 rounded border italic ${it.italic?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">I 斜体</button>
@@ -1083,10 +1173,8 @@ function renderSelectedEditorHTML(it) {
     </div>`;
   else if (it.type === 'boundary') body = `
     <label class="block"><span class="text-slate-500">名称</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
-    <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">色</span><input id="s_color" type="color" value="${it.color||'#64748b'}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||2.5}</span>)</span><input id="s_width" type="range" min="1" max="10" step="0.5" value="${it.width||2.5}" class="w-full mt-2 accent-indigo-600"/></label>
-    </div>
+    ${renderColorControl('s_color', '線の色', it.color||'#64748b')}
+    <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||2.5}</span>)</span><input id="s_width" type="range" min="1" max="10" step="0.5" value="${it.width||2.5}" class="w-full mt-1 accent-indigo-600"/></label>
     <select id="s_dash" class="w-full px-2 py-1.5 border rounded-lg bg-white">
       <option value="" ${(it.dash||'')===''?'selected':''}>実線</option><option value="8 5" ${it.dash==='8 5'?'selected':''}>破線</option>
       <option value="8 4 2 4" ${it.dash==='8 4 2 4'?'selected':''}>一点鎖線</option><option value="12 4 2 4 2 4" ${it.dash==='12 4 2 4 2 4'?'selected':''}>二点鎖線</option>
@@ -1098,10 +1186,8 @@ function renderSelectedEditorHTML(it) {
     <button id="s_merge_btn" class="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">重なる同種地形を合体</button>`;
   else if (it.type === 'river') body = `
     <label class="block"><span class="text-slate-500">河川名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
-    <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">色</span><input id="s_color" type="color" value="${it.color||'#38bdf8'}" class="w-full h-8 mt-0.5 rounded border"/></label>
-      <label class="block"><span class="text-slate-500">川幅 (<span id="s_width_v">${it.width||6}</span>)</span><input id="s_width" type="range" min="2" max="24" value="${it.width||6}" class="w-full mt-2 accent-indigo-600"/></label>
-    </div>
+    ${renderColorControl('s_color', '川の色', it.color||'#38bdf8')}
+    <label class="block"><span class="text-slate-500">川幅 (<span id="s_width_v">${it.width||6}</span>)</span><input id="s_width" type="range" min="2" max="24" value="${it.width||6}" class="w-full mt-1 accent-indigo-600"/></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
 
   return `
@@ -1123,7 +1209,7 @@ function bindSelectedEditorEvents(it) {
 
   if (it.type === 'rail') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
-    byId('s_color').oninput = e => patch({ color: e.target.value });
+    bindColorControl('s_color', c => patch({ color: c }));
     byId('s_width').oninput = e => { const v = +e.target.value; byId('s_width_v').textContent = v; patch({ width: v }); };
     byId('s_jnr').onchange = e => patch({ jnr: e.target.checked });
     byId('s_double').onchange = e => patch({ doubleLine: e.target.checked });
@@ -1138,12 +1224,12 @@ function bindSelectedEditorEvents(it) {
     byId('s_st_rot').oninput = e => { const v = +e.target.value; byId('s_st_rot_v').textContent = v; patch({ rotate: v }); };
     document.querySelectorAll('.s-st-rot-q').forEach(b => b.onclick = () => { patch({ rotate: +b.dataset.r }); renderRightPanel(); });
     document.querySelectorAll('.s-st-pos').forEach(b => b.onclick = () => { patch({ labelPos: b.dataset.p }); renderRightPanel(); });
+    bindColorControl('s_color', c => patch({ color: c }));
     byId('s_major').onchange = e => patch({ major: e.target.checked });
-    byId('s_color').oninput = e => patch({ color: e.target.value });
   } else if (it.type === 'road') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
-    byId('s_color').oninput = e => patch({ color: e.target.value });
-    byId('s_border').oninput = e => patch({ borderColor: e.target.value });
+    bindColorControl('s_color', c => patch({ color: c }));
+    bindColorControl('s_border', c => patch({ borderColor: c }));
     byId('s_width').oninput = e => { const v = +e.target.value; byId('s_width_v').textContent = v; patch({ width: v }); };
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
   } else if (it.type === 'symbol') {
@@ -1152,14 +1238,14 @@ function bindSelectedEditorEvents(it) {
     byId('s_name').oninput = e => patch({ name: e.target.value });
     byId('s_fontId').onchange = e => patch({ fontId: e.target.value });
     document.querySelectorAll('.s-sym-pos').forEach(b => b.onclick = () => { patch({ labelPos: b.dataset.p }); renderRightPanel(); });
-    byId('s_color').oninput = e => patch({ color: e.target.value });
+    bindColorControl('s_color', c => patch({ color: c }));
     byId('s_size').oninput = e => { const v = +e.target.value; byId('s_size_v').textContent = Math.round(v * 100); patch({ size: v }); };
     byId('s_fontSize').oninput = e => { const v = +e.target.value; byId('s_fs_v').textContent = v; patch({ fontSize: v }); };
   } else if (it.type === 'text') {
     byId('s_text').oninput = e => patch({ text: e.target.value });
     byId('s_fontId').onchange = e => patch({ fontId: e.target.value });
+    bindColorControl('s_color', c => patch({ color: c }));
     byId('s_size').oninput = e => { const v = +e.target.value; byId('s_size_v').textContent = v; patch({ size: v }); };
-    byId('s_color').oninput = e => patch({ color: e.target.value });
     byId('s_bold').onclick = () => { patch({ bold: !state.items[it.id].bold }); renderRightPanel(); };
     byId('s_italic').onclick = () => { patch({ italic: !state.items[it.id].italic }); renderRightPanel(); };
     byId('s_halo').onclick = () => { patch({ halo: state.items[it.id].halo === false }); renderRightPanel(); };
@@ -1167,7 +1253,7 @@ function bindSelectedEditorEvents(it) {
     byId('s_rotate').oninput = e => { const v = +e.target.value; byId('s_rot_v').textContent = v; patch({ rotate: v }); };
   } else if (it.type === 'boundary') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
-    byId('s_color').oninput = e => patch({ color: e.target.value });
+    bindColorControl('s_color', c => patch({ color: c }));
     byId('s_width').oninput = e => { const v = +e.target.value; byId('s_width_v').textContent = v; patch({ width: v }); };
     byId('s_dash').onchange = e => patch({ dash: e.target.value });
     byId('s_double').onchange = e => patch({ doubleLine: e.target.checked });
@@ -1177,7 +1263,7 @@ function bindSelectedEditorEvents(it) {
     byId('s_merge_btn').onclick = () => mergeOverlappingTerrains(state.items[it.id]);
   } else if (it.type === 'river') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
-    byId('s_color').oninput = e => patch({ color: e.target.value });
+    bindColorControl('s_color', c => patch({ color: c }));
     byId('s_width').oninput = e => { const v = +e.target.value; byId('s_width_v').textContent = v; patch({ width: v }); };
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
   }
@@ -1259,6 +1345,14 @@ function autoSelectItem(id) {
 }
 
 function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1) {
+  if (state.eyedropperCallback) {
+    const hitEl = target?.closest?.('.selectable-item');
+    const col = hitEl ? pickColorFromItem(state.items[hitEl.dataset.id]) : null;
+    if (col) { state.eyedropperCallback(col); if (window.innerWidth < 768) openMobilePanel(); }
+    else { state.eyedropperCallback = null; showToast('スポイトをキャンセルしました'); }
+    return;
+  }
+
   if (button === 1 || state.tool === 'pan' || spacePressed) {
     isPanning = true; containerEl.classList.add('cursor-panning');
     panStart = { x: clientX, y: clientY, panX: state.panX, panY: state.panY };
@@ -1272,7 +1366,7 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
     if (img) { state.selectedBaseId = img.id; draggingBase = { id: img.id, startX: world.x, startY: world.y, origX: img.x, origY: img.y }; renderBaseImageList(); return; }
   }
 
-    if (state.tool === 'select') {
+  if (state.tool === 'select') {
     const sel = state.items[state.selectedId];
 
     if (sel && Array.isArray(sel.points) && state.vertexMode === 'shift') {
@@ -1335,12 +1429,6 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
         state.selectedVertexIdx = null;
         state.vertexMode = 'move';
         state.pointMoveUnlocked = false;
-      }
-      const it = state.items[id];
-      if (it && ['station', 'symbol', 'text'].includes(it.type)) {
-        if (wasAlreadySelected && state.pointMoveUnlocked) {
-          draggingItem = { id, kind: 'point', startX: world.x, startY: world.y, origX: it.x, origY: it.y, moved: false };
-        }
       }
       updateSelectionBars(); renderAll(); renderRightPanel();
       if (window.innerWidth < 768) openMobilePanel();
@@ -1476,6 +1564,10 @@ svgEl.addEventListener('touchstart', e => {
   if (e.touches.length === 1) {
     e.preventDefault();
     const t = e.touches[0];
+    if (state.eyedropperCallback) {
+      handlePointerDown(t.clientX, t.clientY, document.elementFromPoint(t.clientX, t.clientY), 0, 1);
+      return;
+    }
     const isDrawTool = ['rail','road','boundary','river','terrain','station','symbol','text'].includes(state.tool);
     if (isDrawTool) touchTapCandidate = { x: t.clientX, y: t.clientY, moved: false };
     else handlePointerDown(t.clientX, t.clientY, document.elementFromPoint(t.clientX, t.clientY), 0, 1);
@@ -1545,7 +1637,7 @@ document.getElementById('vModeDelBtn').onclick   = () => { setVertexMode('delete
 document.getElementById('pointMoveToggleBtn').onclick = () => {
   state.pointMoveUnlocked = !state.pointMoveUnlocked;
   updateSelectionBars(); renderAll();
-  showToast(state.pointMoveUnlocked ? 'ドラッグで移動できます' : '位置を固定しました');
+  showToast(state.pointMoveUnlocked ? '画面のどこをドラッグしても移動できます' : '位置を固定しました');
 };
 
 document.getElementById('vToggleSmoothBtn').onclick = () => {
@@ -1776,7 +1868,7 @@ window.addEventListener('keydown', e => {
   if (e.code === 'Space') { spacePressed = true; containerEl.classList.add('cursor-pan'); }
   if (e.key === 'Shift') shiftPressed = true;
   if (e.key === 'Enter' && state.drawingPoints.length) finishDrawing();
-  if (e.key === 'Escape') { cancelDrawing(); closeChoiceModal(); }
+  if (e.key === 'Escape') { cancelDrawing(); closeChoiceModal(); state.eyedropperCallback = null; }
   if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedId) {
     if (state.selectedVertexIdx !== null) removeVertex(state.selectedId, state.selectedVertexIdx);
     else deleteItem(state.selectedId);
