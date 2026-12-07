@@ -16,9 +16,20 @@ const CUSTOM_FIREBASE_CONFIG = {
 const urlParams = new URLSearchParams(location.search);
 const initialRoomId = (urlParams.get('map') || 'nanriku-main').replace(/[^a-zA-Z0-9_-]/g, '') || 'nanriku-main';
 
+function getOrCreateLocalUid() {
+  try {
+    let id = localStorage.getItem('fantasymap_my_uid');
+    if (!id) { id = `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`; localStorage.setItem('fantasymap_my_uid', id); }
+    return id;
+  } catch (e) { return `u_${Math.random().toString(36).slice(2, 8)}`; }
+}
+
 const state = {
+  myUid: getOrCreateLocalUid(),
+  unlockedRooms: {},
+  pendingLockRoomId: null,
   roomId: initialRoomId,
-  mapRegistry: { 'nanriku-main': { id: 'nanriku-main', title: '南陸・メイン', desc: '初期エリア', createdAt: 0 } },
+  mapRegistry: { 'nanriku-main': { id: 'nanriku-main', title: '南陸・メイン', desc: '初期エリア', createdAt: 0, isPrivate: false, roomPwd: '', ownerUid: '' } },
   tool: 'select',
   vertexMode: 'move',
   pointMoveUnlocked: false,
@@ -43,6 +54,11 @@ const state = {
     river: { name: '河川', color: '#38bdf8', width: 6, curved: true }
   }
 };
+
+try {
+  const savedUnlocks = sessionStorage.getItem('fantasymap_unlocked_rooms');
+  if (savedUnlocks) state.unlockedRooms = JSON.parse(savedUnlocks);
+} catch (e) {}
 
 let db = null, auth = null, fbOnline = false, unsubItems = null, unsubMeta = null, unsubRegistry = null;
 let isPanning = false, spacePressed = false, shiftPressed = false;
@@ -104,10 +120,71 @@ function updateLodVisibility() {
   document.querySelectorAll('.minor-station-label').forEach(el => { el.style.display = hideMinor ? 'none' : ''; });
 }
 
+function isRoomOwner(entry) {
+  if (!entry || !entry.ownerUid) return false;
+  return entry.ownerUid === state.myUid;
+}
+
+function canEnterRoom(entry) {
+  if (!entry || !entry.isPrivate) return true;
+  if (isRoomOwner(entry)) return true;
+  return !!state.unlockedRooms[entry.id];
+}
+
+function markRoomUnlocked(roomId) {
+  state.unlockedRooms[roomId] = true;
+  try { sessionStorage.setItem('fantasymap_unlocked_rooms', JSON.stringify(state.unlockedRooms)); } catch (e) {}
+}
+
 function updateCurrentMapHeader() {
   const entry = state.mapRegistry[state.roomId];
   document.getElementById('currentMapTitle').textContent = entry?.title || state.roomId;
+  document.getElementById('currentMapLockBadge').classList.toggle('hidden', !entry?.isPrivate);
   try { const u = new URL(location.href); u.searchParams.set('map', state.roomId); history.replaceState(null, '', u.toString()); } catch (e) {}
+  renderOwnerAccessUI();
+}
+
+function renderOwnerAccessUI() {
+  const entry = state.mapRegistry[state.roomId];
+  const badge = document.getElementById('ownerBadge');
+  const controls = document.getElementById('ownerControls');
+  const lockedMsg = document.getElementById('ownerLockedMsg');
+  const privToggle = document.getElementById('ownerPrivateToggle');
+  const pwdInput = document.getElementById('ownerPwdInput');
+  if (!badge) return;
+
+  if (entry && isRoomOwner(entry)) {
+    badge.textContent = 'あなたが作成者';
+    badge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold';
+    controls.classList.remove('hidden');
+    lockedMsg.classList.add('hidden');
+    privToggle.checked = !!entry.isPrivate;
+    pwdInput.value = entry.roomPwd || '';
+    document.getElementById('ownerPwdBox').style.display = entry.isPrivate ? '' : 'none';
+  } else {
+    badge.textContent = entry?.isPrivate ? '🔒 非公開' : '公開中';
+    badge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold';
+    controls.classList.add('hidden');
+    lockedMsg.classList.remove('hidden');
+  }
+}
+
+function openRoomLockModal(entry) {
+  state.pendingLockRoomId = entry.id;
+  document.getElementById('roomLockTitle').textContent = `非公開エリア：${entry.title || entry.id}`;
+  document.getElementById('roomLockPwdInput').value = '';
+  document.getElementById('roomLockError').classList.add('hidden');
+  document.getElementById('roomLockModal').classList.remove('hidden');
+  setTimeout(() => document.getElementById('roomLockPwdInput').focus(), 50);
+}
+
+function tryOpenRoom(roomId) {
+  const entry = state.mapRegistry[roomId];
+  if (entry && !canEnterRoom(entry)) {
+    openRoomLockModal(entry);
+    return;
+  }
+  subscribeRoom(roomId);
 }
 
 // ==================== カラーピッカー＋コード＋スポイト ====================
@@ -142,16 +219,10 @@ function bindColorControl(id, onChange) {
   const apply = (val) => {
     const norm = normalizeHex(val);
     if (!norm) return;
-    picker.value = norm;
-    hexIn.value = norm.toUpperCase();
-    onChange(norm);
+    picker.value = norm; hexIn.value = norm.toUpperCase(); onChange(norm);
   };
   picker.oninput = e => apply(e.target.value);
-  hexIn.onchange = e => {
-    const norm = normalizeHex(e.target.value);
-    if (norm) apply(norm);
-    else hexIn.value = picker.value.toUpperCase();
-  };
+  hexIn.onchange = e => { const norm = normalizeHex(e.target.value); if (norm) apply(norm); else hexIn.value = picker.value.toUpperCase(); };
   dropBtn.onclick = async () => {
     if ('EyeDropper' in window) {
       try {
@@ -160,11 +231,7 @@ function bindColorControl(id, onChange) {
         return;
       } catch (e) { return; }
     }
-    state.eyedropperCallback = (hex) => {
-      apply(hex);
-      state.eyedropperCallback = null;
-      showToast(`色 ${hex.toUpperCase()} をコピーしました`);
-    };
+    state.eyedropperCallback = (hex) => { apply(hex); state.eyedropperCallback = null; showToast(`色 ${hex.toUpperCase()} をコピーしました`); };
     if (window.innerWidth < 768) closeMobilePanel();
     showToast('地図上の線・駅・文字をタップして色を吸い取ってください', 3500);
   };
@@ -300,18 +367,20 @@ function loadRegistryLocal() { try { const raw = localStorage.getItem(registryLo
 
 async function initFirebase() {
   loadRegistryLocal();
-  if (!CUSTOM_FIREBASE_CONFIG) { setSyncStatus('bg-slate-400', 'ローカル保存モード'); subscribeRoom(state.roomId); return; }
+  if (!CUSTOM_FIREBASE_CONFIG) { setSyncStatus('bg-slate-400', 'ローカル保存モード'); tryOpenRoom(state.roomId); return; }
   try {
     const app = initializeApp(CUSTOM_FIREBASE_CONFIG);
     auth = getAuth(app); db = getFirestore(app);
-    await signInAnonymously(auth);
+    const cred = await signInAnonymously(auth);
+    if (cred?.user?.uid) state.myUid = cred.user.uid;
     fbOnline = true;
     setSyncStatus('bg-emerald-400', `オンライン同期中（エリアID: ${state.roomId}）`);
-    subscribeRegistry(); subscribeRoom(state.roomId);
+    subscribeRegistry();
+    tryOpenRoom(state.roomId);
   } catch (err) {
     fbOnline = false;
     setSyncStatus('bg-rose-500', `認証エラー: ${err?.code || err?.message || 'unknown'}`);
-    subscribeRoom(state.roomId);
+    tryOpenRoom(state.roomId);
   }
 }
 
@@ -319,9 +388,17 @@ function subscribeRegistry() {
   if (unsubRegistry) unsubRegistry();
   if (!fbOnline || !db) return;
   unsubRegistry = onSnapshot(collection(db, 'rooms_index'), snap => {
-    const next = { 'nanriku-main': { id: 'nanriku-main', title: '南陸・メイン', desc: '初期エリア', createdAt: 0 } };
+    const next = { 'nanriku-main': { id: 'nanriku-main', title: '南陸・メイン', desc: '初期エリア', createdAt: 0, isPrivate: false, roomPwd: '', ownerUid: '' } };
     snap.forEach(d => { next[d.id] = { id: d.id, ...d.data() }; });
     state.mapRegistry = next; saveRegistryLocal(); updateCurrentMapHeader(); renderMapRegistryList();
+
+    // URL直接アクセス時など、今開いているエリアが非公開かつ未認証なら即ロック
+    const cur = state.mapRegistry[state.roomId];
+    if (cur && !canEnterRoom(cur)) {
+      if (unsubItems) { unsubItems(); unsubItems = null; }
+      state.items = {}; renderAll();
+      openRoomLockModal(cur);
+    }
   }, err => {
     setSyncStatus('bg-rose-500', `同期エラー: ${err?.code || 'permission-denied'}`);
   });
@@ -346,7 +423,7 @@ function subscribeRoom(roomId) {
   state.roomId = roomId; state.items = {}; state.baseImages = [];
   state.selectedId = null; state.selectedVertexIdx = null; state.selectedBaseId = null; state.pointMoveUnlocked = false;
   if (state.drawingPoints.length) cancelDrawing();
-  if (!state.mapRegistry[roomId]) registerMapEntry({ id: roomId, title: roomId, desc: '', createdAt: Date.now() });
+  if (!state.mapRegistry[roomId]) registerMapEntry({ id: roomId, title: roomId, desc: '', createdAt: Date.now(), isPrivate: false, roomPwd: '', ownerUid: state.myUid });
   updateCurrentMapHeader(); updateSelectionBars();
 
   if (!fbOnline || !db) { loadLocal(); renderAll(); renderBaseImageList(); renderRightPanel(); return; }
@@ -484,12 +561,15 @@ function renderMapRegistryList() {
   box.innerHTML = '';
   entries.forEach(m => {
     const isCurrent = m.id === state.roomId;
+    const owner = isRoomOwner(m);
     const card = document.createElement('div');
     card.className = `p-2.5 rounded-xl border flex items-center justify-between gap-2 ${isCurrent ? 'bg-indigo-50 border-indigo-400' : 'bg-white border-slate-200 hover:bg-slate-50'}`;
     card.innerHTML = `
       <div class="min-w-0 flex-1 cursor-pointer open-area-btn">
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          ${m.isPrivate ? '<span class="px-1 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold shrink-0">🔒 非公開</span>' : ''}
           <span class="font-bold text-slate-800 truncate">${esc(m.title || m.id)}</span>
+          ${owner ? '<span class="px-1 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-bold shrink-0">作成者</span>' : ''}
           ${isCurrent ? '<span class="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-bold shrink-0">表示中</span>' : ''}
         </div>
         <div class="text-[10px] text-slate-500 truncate font-mono">ID: ${esc(m.id)}${m.desc ? ` / ${esc(m.desc)}` : ''}</div>
@@ -497,11 +577,11 @@ function renderMapRegistryList() {
       <div class="flex items-center gap-1 shrink-0">
         <button class="copy-area-url px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[10px] font-semibold">URL</button>
         ${!isCurrent ? '<button class="open-area-btn px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold">開く</button>' : ''}
-        ${state.isAdmin && m.id !== 'nanriku-main' ? '<button class="del-area-btn px-1.5 py-1 rounded-lg text-rose-600 hover:bg-rose-50 text-[10px] font-bold">削除</button>' : ''}
+        ${(state.isAdmin || owner) && m.id !== 'nanriku-main' ? '<button class="del-area-btn px-1.5 py-1 rounded-lg text-rose-600 hover:bg-rose-50 text-[10px] font-bold">削除</button>' : ''}
       </div>`;
     card.querySelectorAll('.open-area-btn').forEach(el => el.onclick = () => {
-      subscribeRoom(m.id); document.getElementById('mapListModal').classList.add('hidden');
-      showToast(`エリア「${m.title || m.id}」へ切り替えました`);
+      document.getElementById('mapListModal').classList.add('hidden');
+      tryOpenRoom(m.id);
     });
     card.querySelector('.copy-area-url').onclick = () => copyShareUrl(m.id, m.title || m.id);
     const delBtn = card.querySelector('.del-area-btn');
@@ -771,7 +851,7 @@ function renderDraftLayer() {
   }
 }
 
-// ==================== 画像書き出し機能（軽量化・クラッシュ防止） ====================
+// ==================== 画像書き出し機能 ====================
 function getContentBounds() {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   const addPt = (x, y, pad = 60) => {
@@ -789,15 +869,8 @@ function getContentBounds() {
 function exportMapImage() {
   if (state.isExporting) return;
   const btn = document.getElementById('exportImageBtn');
-  state.isExporting = true;
-  btn.disabled = true;
-  btn.textContent = '画像を作成中...';
-
-  const resetBtn = () => {
-    state.isExporting = false;
-    btn.disabled = false;
-    btn.textContent = '画像をダウンロード';
-  };
+  state.isExporting = true; btn.disabled = true; btn.textContent = '画像を作成中...';
+  const resetBtn = () => { state.isExporting = false; btn.disabled = false; btn.textContent = '画像をダウンロード'; };
 
   setTimeout(() => {
     try {
@@ -809,9 +882,7 @@ function exportMapImage() {
       const hideBase = document.getElementById('expHideBase').checked;
 
       const r = svgEl.getBoundingClientRect();
-      const box = scope === 'all'
-        ? getContentBounds()
-        : { x: -state.panX / state.zoom, y: -state.panY / state.zoom, w: r.width / state.zoom, h: r.height / state.zoom };
+      const box = scope === 'all' ? getContentBounds() : { x: -state.panX / state.zoom, y: -state.panY / state.zoom, w: r.width / state.zoom, h: r.height / state.zoom };
 
       const clone = svgEl.cloneNode(true);
       clone.setAttribute('xmlns', svgNS);
@@ -858,8 +929,7 @@ function exportMapImage() {
           const canvas = document.createElement('canvas');
           canvas.width = outW; canvas.height = outH;
           const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#eef5f9';
-          ctx.fillRect(0, 0, outW, outH);
+          ctx.fillStyle = '#eef5f9'; ctx.fillRect(0, 0, outW, outH);
           ctx.drawImage(img, 0, 0, outW, outH);
           URL.revokeObjectURL(url);
 
@@ -868,25 +938,16 @@ function exportMapImage() {
             if (!blob) { showToast('画像生成に失敗しました'); resetBtn(); return; }
             const a = document.createElement('a');
             const dlUrl = URL.createObjectURL(blob);
-            a.href = dlUrl;
-            a.download = `${state.roomId}_${outW}x${outH}.${format === 'jpeg' ? 'jpg' : 'png'}`;
-            a.click();
+            a.href = dlUrl; a.download = `${state.roomId}_${outW}x${outH}.${format === 'jpeg' ? 'jpg' : 'png'}`; a.click();
             setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
             showToast(capped ? `安全サイズ(${outW}×${outH})に調整して保存しました` : `${format.toUpperCase()}（${outW}×${outH}）を保存しました`);
             resetBtn();
           }, mime, quality);
-        } catch (err) {
-          URL.revokeObjectURL(url);
-          showToast('画像サイズが大きすぎるため失敗しました');
-          resetBtn();
-        }
+        } catch (err) { URL.revokeObjectURL(url); showToast('画像サイズが大きすぎるため失敗しました'); resetBtn(); }
       };
       img.onerror = () => { URL.revokeObjectURL(url); showToast('画像変換に失敗しました'); resetBtn(); };
       img.src = url;
-    } catch (e) {
-      showToast('画像書き出しでエラーが発生しました');
-      resetBtn();
-    }
+    } catch (e) { showToast('画像書き出しでエラーが発生しました'); resetBtn(); }
   }, 40);
 }
 
@@ -1667,6 +1728,57 @@ document.getElementById('choiceSelectVertexBtn').onclick = () => { if (pendingCh
 document.getElementById('expQuality').oninput = e => { document.getElementById('expQualityVal').textContent = e.target.value; };
 document.getElementById('exportImageBtn').onclick = exportMapImage;
 
+// 作成者専用：公開・非公開＆パスワード変更
+document.getElementById('ownerPrivateToggle').onchange = e => {
+  const entry = state.mapRegistry[state.roomId];
+  if (!entry || !isRoomOwner(entry)) return;
+  const isPriv = e.target.checked;
+  if (isPriv && !entry.roomPwd) {
+    document.getElementById('ownerPwdBox').style.display = '';
+    document.getElementById('ownerPwdInput').focus();
+    showToast('入室パスワードを入力して「保存」を押してください');
+    return;
+  }
+  registerMapEntry({ ...entry, isPrivate: isPriv });
+  showToast(isPriv ? '非公開（パスワード制）にしました' : '公開エリアにしました');
+};
+document.getElementById('ownerPwdSaveBtn').onclick = () => {
+  const entry = state.mapRegistry[state.roomId];
+  if (!entry || !isRoomOwner(entry)) return;
+  const pwd = document.getElementById('ownerPwdInput').value.trim();
+  const isPriv = document.getElementById('ownerPrivateToggle').checked;
+  if (isPriv && !pwd) { showToast('パスワードを入力してください'); return; }
+  registerMapEntry({ ...entry, isPrivate: isPriv, roomPwd: pwd });
+  showToast('公開設定とパスワードを保存しました');
+};
+
+// 非公開エリア入室モーダル
+document.getElementById('roomLockCancelBtn').onclick = () => {
+  document.getElementById('roomLockModal').classList.add('hidden');
+  state.pendingLockRoomId = null;
+  if (state.roomId !== 'nanriku-main') subscribeRoom('nanriku-main');
+};
+const submitRoomLockPwd = () => {
+  const entry = state.mapRegistry[state.pendingLockRoomId];
+  if (!entry) return;
+  if (document.getElementById('roomLockPwdInput').value === (entry.roomPwd || '')) {
+    markRoomUnlocked(entry.id);
+    document.getElementById('roomLockModal').classList.add('hidden');
+    state.pendingLockRoomId = null;
+    subscribeRoom(entry.id);
+    showToast(`「${entry.title || entry.id}」に入室しました`);
+  } else {
+    document.getElementById('roomLockError').classList.remove('hidden');
+  }
+};
+document.getElementById('roomLockSubmitBtn').onclick = submitRoomLockPwd;
+document.getElementById('roomLockPwdInput').onkeydown = e => { if (e.key === 'Enter') submitRoomLockPwd(); };
+
+// 新規エリア作成時の非公開チェック連動
+document.getElementById('newMapPrivateCheck').onchange = e => {
+  document.getElementById('newMapPwdInput').classList.toggle('hidden', !e.target.checked);
+};
+
 function applyAdminUI() {
   const btn = document.getElementById('adminAuthBtn'), lbl = document.getElementById('adminLabel'), icon = document.getElementById('adminLockIcon');
   const clearTop = document.getElementById('clearAllTopBtn'), baseControls = document.getElementById('adminBaseControls'), baseBadge = document.getElementById('adminBaseBadge'), dangerBox = document.getElementById('adminDangerBox');
@@ -1754,12 +1866,28 @@ document.getElementById('copyRoomUrlBtn').onclick = () => { const e = state.mapR
 document.getElementById('createNewMapBtn').onclick = () => {
   const title = document.getElementById('newMapTitleInput').value.trim();
   if (!title) { showToast('エリア名を入力してください'); return; }
+  const isPrivate = document.getElementById('newMapPrivateCheck').checked;
+  const roomPwd = document.getElementById('newMapPwdInput').value.trim();
+  if (isPrivate && !roomPwd) { showToast('非公開エリアの入室パスワードを入力してください'); return; }
+
   let rawId = document.getElementById('newMapIdInput').value.trim().replace(/[^a-zA-Z0-9_-]/g, '');
   if (!rawId) rawId = `area_${Date.now().toString(36)}`;
-  registerMapEntry({ id: rawId, title, desc: document.getElementById('newMapDescInput').value.trim(), createdAt: Date.now() });
-  document.getElementById('newMapTitleInput').value = ''; document.getElementById('newMapIdInput').value = ''; document.getElementById('newMapDescInput').value = '';
+
+  registerMapEntry({
+    id: rawId, title, desc: document.getElementById('newMapDescInput').value.trim(),
+    createdAt: Date.now(), isPrivate, roomPwd: isPrivate ? roomPwd : '', ownerUid: state.myUid
+  });
+  markRoomUnlocked(rawId);
+
+  document.getElementById('newMapTitleInput').value = '';
+  document.getElementById('newMapIdInput').value = '';
+  document.getElementById('newMapDescInput').value = '';
+  document.getElementById('newMapPrivateCheck').checked = false;
+  document.getElementById('newMapPwdInput').value = '';
+  document.getElementById('newMapPwdInput').classList.add('hidden');
   document.getElementById('mapListModal').classList.add('hidden');
-  subscribeRoom(rawId); showToast(`新エリア「${title}」を作成して開きました`);
+  subscribeRoom(rawId);
+  showToast(`新エリア「${title}」を${isPrivate ? '非公開で' : ''}作成しました`);
 };
 
 document.querySelectorAll('.tool-btn').forEach(b => b.onclick = () => setTool(b.dataset.tool));
