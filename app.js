@@ -1272,11 +1272,16 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
     if (img) { state.selectedBaseId = img.id; draggingBase = { id: img.id, startX: world.x, startY: world.y, origX: img.x, origY: img.y }; renderBaseImageList(); return; }
   }
 
-  if (state.tool === 'select') {
+    if (state.tool === 'select') {
     const sel = state.items[state.selectedId];
 
     if (sel && Array.isArray(sel.points) && state.vertexMode === 'shift') {
       startLineShiftDrag(sel, world);
+      return;
+    }
+
+    if (sel && ['station', 'symbol', 'text'].includes(sel.type) && state.pointMoveUnlocked) {
+      draggingItem = { id: sel.id, kind: 'point', startX: world.x, startY: world.y, origX: sel.x, origY: sel.y, moved: false };
       return;
     }
 
