@@ -11,29 +11,12 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700;900&display=swap" rel="stylesheet" />
   <script>
     (function(d) {
-      var config = {
-        kitId: 'gat1pnm',
-        scriptTimeout: 3000,
-        async: true
-      },
+      var config = { kitId: 'gat1pnm', scriptTimeout: 3000, async: true },
       h = d.documentElement,
-      t = setTimeout(function() {
-        h.className = h.className.replace(/\bwf-loading\b/g, "") + " wf-inactive";
-      }, config.scriptTimeout),
-      tk = d.createElement("script"),
-      f = false,
-      s = d.getElementsByTagName("script")[0],
-      a;
-      h.className += " wf-loading";
-      tk.src = 'https://use.typekit.net/' + config.kitId + '.js';
-      tk.async = true;
-      tk.onload = tk.onreadystatechange = function() {
-        a = this.readyState;
-        if (f || a && a != "complete" && a != "loaded") return;
-        f = true;
-        clearTimeout(t);
-        try { Typekit.load(config); } catch (e) {}
-      };
+      t = setTimeout(function() { h.className = h.className.replace(/\bwf-loading\b/g, "") + " wf-inactive"; }, config.scriptTimeout),
+      tk = d.createElement("script"), f = false, s = d.getElementsByTagName("script")[0], a;
+      h.className += " wf-loading"; tk.src = 'https://use.typekit.net/' + config.kitId + '.js'; tk.async = true;
+      tk.onload = tk.onreadystatechange = function() { a = this.readyState; if (f || a && a != "complete" && a != "loaded") return; f = true; clearTimeout(t); try { Typekit.load(config); } catch (e) {} };
       s.parentNode.insertBefore(tk, s);
     })(document);
   </script>
@@ -49,22 +32,12 @@
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
-    .tool-btn.active,
-    .tool-btn.active:hover,
-    .tool-btn.active:focus {
-      background-color: #4f46e5 !important;
-      color: #ffffff !important;
-      border-color: #3730a3 !important;
-      box-shadow: 0 2px 6px rgba(79,70,229,.35) !important;
+    .tool-btn.active, .tool-btn.active:hover, .tool-btn.active:focus {
+      background-color: #4f46e5 !important; color: #ffffff !important; border-color: #3730a3 !important; box-shadow: 0 2px 6px rgba(79,70,229,.35) !important;
     }
-    .tool-btn.active svg,
-    .tool-btn.active span { color: #ffffff !important; }
-    .symbol-card.active,
-    .symbol-card.active:hover {
-      background-color: #eef2ff !important;
-      border-color: #4f46e5 !important;
-      color: #3730a3 !important;
-      box-shadow: 0 0 0 2px rgba(79,70,229,.25) !important;
+    .tool-btn.active svg, .tool-btn.active span { color: #ffffff !important; }
+    .symbol-card.active, .symbol-card.active:hover {
+      background-color: #eef2ff !important; border-color: #4f46e5 !important; color: #3730a3 !important; box-shadow: 0 0 0 2px rgba(79,70,229,.25) !important;
     }
   </style>
 </head>
@@ -84,7 +57,8 @@
       <button id="syncStatusBtn" type="button" class="flex items-center gap-1 shrink-0 p-0.5 rounded hover:bg-slate-700" title="オンライン同期状態">
         <span id="syncDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
       </button>
-      <button id="openMapListBtn" type="button" class="flex items-center gap-1 text-xs font-bold text-white hover:text-indigo-300 truncate max-w-[130px] sm:max-w-[200px]">
+      <button id="openMapListBtn" type="button" class="flex items-center gap-1 text-xs font-bold text-white hover:text-indigo-300 truncate max-w-[140px] sm:max-w-[220px]">
+        <span id="currentMapLockBadge" class="hidden text-[10px] shrink-0">🔒</span>
         <span id="currentMapTitle" class="truncate">南陸・メイン</span>
         <svg class="w-3.5 h-3.5 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg>
       </button>
@@ -224,7 +198,7 @@
         </button>
       </main>
 
-      <!-- 設定パネル：スマホ時は上下分割（下側 44vh）、PC時は右サイドバー（w-80） -->
+      <!-- 設定パネル -->
       <aside id="rightPanel" class="hidden md:flex w-full md:w-80 h-[44vh] md:h-auto bg-white border-t-2 md:border-t-0 md:border-l border-slate-300 md:border-slate-200 flex-col shrink-0 z-20 shadow-lg md:shadow-sm">
         <div class="flex items-center border-b border-slate-200 bg-slate-50 shrink-0">
           <button id="tabPropsBtn" class="flex-1 py-2 text-xs font-bold text-indigo-700 border-b-2 border-indigo-600 bg-white">描画・選択編集</button>
@@ -274,6 +248,28 @@
               <label class="flex items-center gap-1 cursor-pointer"><input id="expHideBase" type="checkbox" checked class="accent-indigo-600" /><span>下絵非表示</span></label>
             </div>
             <button id="exportImageBtn" type="button" class="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold shadow-xs">画像をダウンロード</button>
+          </section>
+
+          <!-- 作成者専用：公開・非公開＆パスワード設定 -->
+          <section id="ownerAccessSection" class="space-y-2 p-2.5 rounded-xl bg-amber-50/70 border border-amber-200">
+            <div class="flex items-center justify-between">
+              <h3 class="text-[11px] font-bold text-amber-900">このエリアの公開・鍵設定</h3>
+              <span id="ownerBadge" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold">作成者以外</span>
+            </div>
+            <div id="ownerControls" class="hidden space-y-2">
+              <label class="flex items-center gap-2 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer">
+                <input id="ownerPrivateToggle" type="checkbox" class="accent-amber-600" />
+                <span class="font-semibold text-slate-700">非公開（パスワード制）にする</span>
+              </label>
+              <div id="ownerPwdBox" class="space-y-1.5">
+                <span class="text-[10px] text-slate-600">入室パスワード（作成者のみ変更可）</span>
+                <div class="flex gap-1.5">
+                  <input id="ownerPwdInput" type="text" placeholder="パスワードを設定" class="flex-1 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]" />
+                  <button id="ownerPwdSaveBtn" type="button" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px]">保存</button>
+                </div>
+              </div>
+            </div>
+            <p id="ownerLockedMsg" class="text-[10px] text-slate-500">公開設定・パスワードの変更はこのエリアの作成者本人のみ行えます。</p>
           </section>
 
           <!-- レイヤー表示 -->
@@ -388,7 +384,7 @@
       <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
         <div>
           <div class="font-bold text-sm text-slate-800">エリア（マップ）切替・管理</div>
-          <div class="text-[10px] text-slate-500">各エリアは完全独立・同時共同編集できます</div>
+          <div class="text-[10px] text-slate-500">各エリアごとに公開／非公開（パスワード制）を設定できます</div>
         </div>
         <button id="closeMapListBtn" class="w-7 h-7 rounded-lg hover:bg-slate-200 text-slate-500 font-bold">✕</button>
       </div>
@@ -400,7 +396,28 @@
           <input id="newMapIdInput" type="text" placeholder="ID（空欄なら自動生成）" class="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono" />
         </div>
         <input id="newMapDescInput" type="text" placeholder="メモ・担当範囲（任意）" class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white" />
+        <div class="flex flex-wrap items-center gap-2 pt-0.5">
+          <label class="flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
+            <input id="newMapPrivateCheck" type="checkbox" class="accent-amber-600" />
+            <span>🔒 非公開（パスワード制）</span>
+          </label>
+          <input id="newMapPwdInput" type="text" placeholder="入室パスワード" class="hidden flex-1 min-w-[120px] px-2.5 py-1 border border-amber-300 rounded-lg bg-white" />
+        </div>
         <button id="createNewMapBtn" class="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">作成してこのエリアを開く</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 非公開エリア入室パスワードモーダル -->
+  <div id="roomLockModal" class="hidden fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl w-full max-w-xs p-5 space-y-3">
+      <div class="font-bold text-sm text-slate-800 flex items-center gap-1.5"><span>🔒</span><span id="roomLockTitle">非公開エリア</span></div>
+      <p class="text-xs text-slate-500">このエリアは非公開設定です。作成者から共有された入室パスワードを入力してください。</p>
+      <input id="roomLockPwdInput" type="password" placeholder="入室パスワード" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+      <div id="roomLockError" class="hidden text-xs text-rose-600 font-semibold">パスワードが違います</div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button id="roomLockCancelBtn" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold">メインへ戻る</button>
+        <button id="roomLockSubmitBtn" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold">入室する</button>
       </div>
     </div>
   </div>
