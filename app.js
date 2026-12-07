@@ -32,7 +32,7 @@ const state = {
   syncDetail: '接続確認中...',
   draft: {
     rail: { name: '路線', company: '', color: '#1e293b', width: 5, jnr: true, doubleLine: false, curved: true },
-    station: { name: '駅', style: 'box', labelPos: 'right', major: true, color: '#1e293b', vertical: false, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600 },
+    station: { name: '駅', style: 'box', labelPos: 'right', major: true, color: '#1e293b', vertical: false, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, fontSize: 11 },
     road: { name: '道路', roadType: 'expressway', color: '#16a34a', borderColor: '#14532d', width: 7, curved: true },
     symbol: { symbolId: 'map_pin', name: '市役所', labelPos: 'right', color: '#ea4335', size: 1.1, fontSize: 12, fontId: 'hiragino_kaku', fontWeight: 600 },
     text: { text: '地名', size: 18, color: '#1e293b', bold: true, italic: false, halo: true, spacing: 2, rotate: 0, fontId: 'hiragino_kaku' },
@@ -557,35 +557,38 @@ function renderLayer(type) {
       const color = it.color || '#1e293b', name = it.name || '駅';
       const rot = it.rotate || 0, isVert = !!it.vertical;
       const ff = getFontFamily(it.fontId), fw = it.fontWeight || (it.major ? 700 : 500);
+      const fs = it.fontSize || (it.style === 'box' ? 11 : (it.major ? 12 : 10.5));
 
       if (it.style === 'box') {
         const boxG = createSvg('g', { transform: rot ? `rotate(${rot})` : '' });
         if (isVert) {
-          const w = 22, h = Math.max(36, name.length * 13 + 12);
+          const w = Math.round(fs * 2), h = Math.max(fs * 3.2, name.length * (fs * 1.18) + fs);
           boxG.appendChild(createSvg('rect', { x: -w/2, y: -h/2, width: w, height: h, rx: 3, fill:'#ffffff', stroke: isSel ? (state.pointMoveUnlocked ? '#0284c7' : '#4f46e5') : color, 'stroke-width': isSel ? 2.8 : 1.8 }));
-          const tx = createSvg('text', { x: 0, y: 0, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': 11, 'font-weight': fw, fill: color, style: `font-family:${ff};writing-mode:vertical-rl;text-orientation:upright;letter-spacing:1px;` });
+          const tx = createSvg('text', { x: 0, y: 0, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': fs, 'font-weight': fw, fill: color, style: `font-family:${ff};writing-mode:vertical-rl;text-orientation:upright;letter-spacing:1px;` });
           tx.textContent = name; boxG.appendChild(tx);
         } else {
-          const w = Math.max(36, name.length * 11 + 16), h = 20;
+          const w = Math.max(fs * 3.2, name.length * fs + fs * 1.4), h = Math.round(fs * 1.8);
           boxG.appendChild(createSvg('rect', { x: -w/2, y: -h/2, width: w, height: h, rx: 3, fill:'#ffffff', stroke: isSel ? (state.pointMoveUnlocked ? '#0284c7' : '#4f46e5') : color, 'stroke-width': isSel ? 2.8 : 1.8 }));
-          const tx = createSvg('text', { x: 0, y: 0, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': 11, 'font-weight': fw, fill: color, style: `font-family:${ff};` });
+          const tx = createSvg('text', { x: 0, y: 0, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': fs, 'font-weight': fw, fill: color, style: `font-family:${ff};` });
           tx.textContent = name; boxG.appendChild(tx);
         }
         sg.appendChild(boxG);
       } else {
-        if (it.style === 'square') sg.appendChild(createSvg('rect', { x:-5.5, y:-5.5, width:11, height:11, fill:'#ffffff', stroke: isSel ? '#4f46e5' : color, 'stroke-width': isSel ? 3 : 2 }));
-        else sg.appendChild(createSvg('circle', { cx:0, cy:0, r:5.5, fill:'#ffffff', stroke: isSel ? '#4f46e5' : color, 'stroke-width': isSel ? 3 : 2 }));
+        const r = Math.max(4, fs * 0.48);
+        if (it.style === 'square') sg.appendChild(createSvg('rect', { x:-r, y:-r, width:r*2, height:r*2, fill:'#ffffff', stroke: isSel ? '#4f46e5' : color, 'stroke-width': isSel ? 3 : 2 }));
+        else sg.appendChild(createSvg('circle', { cx:0, cy:0, r:r, fill:'#ffffff', stroke: isSel ? '#4f46e5' : color, 'stroke-width': isSel ? 3 : 2 }));
+        const off = r + 4;
         const cfg = {
-          right:  { x: 9,  y: 0,  a: isVert ? 'middle' : 'start',  b: 'central' },
-          left:   { x: -9, y: 0,  a: isVert ? 'middle' : 'end',    b: 'central' },
-          top:    { x: 0,  y: -11, a: 'middle', b: isVert ? 'end' : 'auto' },
-          bottom: { x: 0,  y: 12,  a: 'middle', b: isVert ? 'start' : 'hanging' }
+          right:  { x: off,  y: 0,    a: isVert ? 'middle' : 'start',  b: 'central' },
+          left:   { x: -off, y: 0,    a: isVert ? 'middle' : 'end',    b: 'central' },
+          top:    { x: 0,    y: -off, a: 'middle', b: isVert ? 'end' : 'auto' },
+          bottom: { x: 0,    y: off,  a: 'middle', b: isVert ? 'start' : 'hanging' }
         }[it.labelPos || 'right'];
         const lblG = createSvg('g', { transform: `translate(${cfg.x}, ${cfg.y}) ${rot ? `rotate(${rot})` : ''}` });
-        const tx = createSvg('text', { x: 0, y: 0, 'text-anchor': cfg.a, 'dominant-baseline': cfg.b, 'font-size': it.major ? 12 : 10.5, 'font-weight': fw, fill: color, class: `map-halo-sm ${it.major ? '' : 'minor-station-label'}`, style: `font-family:${ff};${isVert ? 'writing-mode:vertical-rl;text-orientation:upright;' : ''}` });
+        const tx = createSvg('text', { x: 0, y: 0, 'text-anchor': cfg.a, 'dominant-baseline': cfg.b, 'font-size': fs, 'font-weight': fw, fill: color, class: `map-halo-sm ${it.major ? '' : 'minor-station-label'}`, style: `font-family:${ff};${isVert ? 'writing-mode:vertical-rl;text-orientation:upright;' : ''}` });
         tx.textContent = name; lblG.appendChild(tx); sg.appendChild(lblG);
       }
-      sg.appendChild(createSvg('circle', { cx:0, cy:0, r:16, fill:'transparent' }));
+      sg.appendChild(createSvg('circle', { cx:0, cy:0, r: Math.max(16, fs * 1.4), fill:'transparent' }));
       g.appendChild(sg);
     } else if (type === 'symbol') {
       const sym = SYMBOLS.find(s => s.id === it.symbolId) || SYMBOLS[0];
@@ -808,6 +811,7 @@ function renderRightPanel() {
       <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-slate-600">
         <div class="font-bold text-slate-800">操作ガイド</div>
         <ul class="list-disc pl-4 space-y-1 text-[11px]">
+          <li><b>自動選択</b>：作成ツール中でも、置いた駅・線・文字を押すと自動で選択編集になります</li>
           <li><b>線・道路の全体移動</b>：選択して上の <b>「全体を移動」</b> を押してドラッグ</li>
           <li><b>記号・駅・文字の固定</b>：選択しただけでは動きません。上の <b>「位置固定中」</b> から移動ONに切替</li>
           <li><b>画像保存</b>：「レイヤー・画像保存」タブからPNG/JPEG/SVGで書き出せます</li>
@@ -846,6 +850,7 @@ function renderDraftEditorHTML(tool) {
     <div class="font-bold text-slate-800">駅を配置</div>
     <label class="block"><span class="text-slate-500">駅名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('d_fontId', d.fontId)}</label>
+    <label class="block"><span class="text-slate-500">大きさ (<span id="d_st_fs_v">${d.fontSize||11}</span>px)</span><input id="d_st_fs" type="range" min="7" max="36" value="${d.fontSize||11}" class="w-full mt-1 accent-indigo-600"/></label>
     <div class="grid grid-cols-3 gap-1">${['box','circle','square'].map(s => `<button class="st-style py-1.5 rounded border ${d.style===s?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-s="${s}">${{box:'長方形枠',circle:'●＋文字',square:'□＋文字'}[s]}</button>`).join('')}</div>
     <div class="grid grid-cols-2 gap-1.5">
       <button id="d_st_horiz" class="py-1.5 rounded border font-semibold ${!d.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">横書き</button>
@@ -955,6 +960,7 @@ function bindDraftEditorEvents(tool) {
   } else if (tool === 'station') {
     byId('d_name').oninput = e => d.name = e.target.value;
     byId('d_fontId').onchange = e => d.fontId = e.target.value;
+    byId('d_st_fs').oninput = e => { d.fontSize = +e.target.value; byId('d_st_fs_v').textContent = d.fontSize; };
     document.querySelectorAll('.st-style').forEach(b => b.onclick = () => { d.style = b.dataset.s; renderRightPanel(); });
     byId('d_st_horiz').onclick = () => { d.vertical = false; renderRightPanel(); };
     byId('d_st_vert').onclick = () => { d.vertical = true; renderRightPanel(); };
@@ -1024,6 +1030,7 @@ function renderSelectedEditorHTML(it) {
   else if (it.type === 'station') body = `
     <label class="block"><span class="text-slate-500">駅名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('s_fontId', it.fontId)}</label>
+    <label class="block"><span class="text-slate-500">大きさ (<span id="s_st_fs_v">${it.fontSize||11}</span>px)</span><input id="s_st_fs" type="range" min="7" max="36" value="${it.fontSize||11}" class="w-full mt-1 accent-indigo-600"/></label>
     <div class="grid grid-cols-3 gap-1">${['box','circle','square'].map(s => `<button class="s-st-style py-1.5 rounded border ${it.style===s?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-s="${s}">${{box:'長方形枠',circle:'●＋文字',square:'□＋文字'}[s]}</button>`).join('')}</div>
     <div class="grid grid-cols-2 gap-1.5">
       <button id="s_st_horiz" class="py-1.5 rounded border font-semibold ${!it.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">横書き</button>
@@ -1124,6 +1131,7 @@ function bindSelectedEditorEvents(it) {
   } else if (it.type === 'station') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
     byId('s_fontId').onchange = e => patch({ fontId: e.target.value });
+    byId('s_st_fs').oninput = e => { const v = +e.target.value; byId('s_st_fs_v').textContent = v; patch({ fontSize: v }); };
     document.querySelectorAll('.s-st-style').forEach(b => b.onclick = () => { patch({ style: b.dataset.s }); renderRightPanel(); });
     byId('s_st_horiz').onclick = () => { patch({ vertical: false }); renderRightPanel(); };
     byId('s_st_vert').onclick = () => { patch({ vertical: true }); renderRightPanel(); };
@@ -1233,6 +1241,23 @@ function startLineShiftDrag(it, world) {
   };
 }
 
+function autoSelectItem(id) {
+  const it = state.items[id];
+  if (!it) return false;
+  if (['terrain', 'river'].includes(it.type) && !state.isAdmin) return false;
+  state.tool = 'select';
+  state.selectedId = id;
+  state.selectedVertexIdx = null;
+  state.vertexMode = 'move';
+  state.pointMoveUnlocked = false;
+  document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === 'select'));
+  containerEl.classList.remove('cursor-pan', 'cursor-draw');
+  containerEl.classList.add('cursor-select');
+  updateSelectionBars(); renderAll(); renderRightPanel();
+  if (window.innerWidth < 768) openMobilePanel();
+  return true;
+}
+
 function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1) {
   if (button === 1 || state.tool === 'pan' || spacePressed) {
     isPanning = true; containerEl.classList.add('cursor-panning');
@@ -1319,6 +1344,11 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
   }
 
   if (['terrain', 'river'].includes(state.tool) && !state.isAdmin) { showToast('管理者ログインが必要です'); return; }
+
+  if (state.drawingPoints.length === 0) {
+    const hitEl = target?.closest?.('.selectable-item');
+    if (hitEl && autoSelectItem(hitEl.dataset.id)) return;
+  }
 
   if (['station', 'symbol', 'text'].includes(state.tool)) {
     placePointToolItem(world);
@@ -1474,6 +1504,10 @@ svgEl.addEventListener('touchend', e => {
     if (touchTapCandidate && !touchTapCandidate.moved) {
       const { x, y } = touchTapCandidate;
       touchTapCandidate = null;
+      if (state.drawingPoints.length === 0) {
+        const hitEl = document.elementFromPoint(x, y)?.closest?.('.selectable-item');
+        if (hitEl && autoSelectItem(hitEl.dataset.id)) { handlePointerUp(); return; }
+      }
       if (['terrain', 'river'].includes(state.tool) && !state.isAdmin) showToast('管理者ログインが必要です');
       else if (['station', 'symbol', 'text'].includes(state.tool)) placePointToolItem(clientToWorld(x, y));
       else if (['rail', 'road', 'boundary', 'river', 'terrain'].includes(state.tool)) placeDrawingVertex(clientToWorld(x, y));
@@ -1588,7 +1622,7 @@ function loadSample() {
     { id:'smp_riv1', sample:true, type:'river', name:'河川', color:'#38bdf8', width:8, curved:true, points:[{x:-150,y:-140},{x:40,y:-20},{x:160,y:110},{x:320,y:240}] },
     { id:'smp_road1', sample:true, type:'road', name:'道路', roadType:'expressway', color:'#16a34a', borderColor:'#14532d', width:7, curved:true, points:[{x:-100,y:120},{x:120,y:80},{x:380,y:90}] },
     { id:'smp_rail1', sample:true, type:'rail', name:'路線', color:'#1e293b', width:5, jnr:true, doubleLine:false, curved:true, points:[{x:-110,y:30},{x:60,y:10},{x:220,y:40},{x:430,y:10}] },
-    { id:'smp_st1', sample:true, type:'station', name:'駅', style:'box', major:true, color:'#1e293b', vertical:false, rotate:0, fontId:'hiragino_kaku', fontWeight:600, x:60, y:10 },
+    { id:'smp_st1', sample:true, type:'station', name:'駅', style:'box', major:true, color:'#1e293b', vertical:false, rotate:0, fontId:'hiragino_kaku', fontWeight:600, fontSize:11, x:60, y:10 },
     { id:'smp_sym1', sample:true, type:'symbol', symbolId:'map_pin', name:'市役所', labelPos:'right', color:'#ea4335', size:1.2, fontSize:13, fontId:'hiragino_kaku', fontWeight:600, x:95, y:-25 },
     { id:'smp_txt1', sample:true, type:'text', text:'地名', size:14, color:'#0284c7', bold:true, italic:false, halo:true, spacing:4, rotate:0, fontId:'hiragino_kaku', x:180, y:135 }
   ].forEach(saveItem);
