@@ -13,6 +13,7 @@ const CUSTOM_FIREBASE_CONFIG = {
   measurementId: "G-M2P86BGR0M"
 };
 
+const MAPPLE_BG = '#faf9f5';
 const urlParams = new URLSearchParams(location.search);
 const initialRoomId = (urlParams.get('map') || 'nanriku-main').replace(/[^a-zA-Z0-9_-]/g, '') || 'nanriku-main';
 
@@ -24,8 +25,17 @@ function getOrCreateLocalUid() {
   } catch (e) { return `u_${Math.random().toString(36).slice(2, 8)}`; }
 }
 
+function loadRecentMap() {
+  try { return JSON.parse(localStorage.getItem('fantasymap_recent_opened') || '{}'); } catch (e) { return {}; }
+}
+function touchRecentRoom(roomId) {
+  state.recentOpened[roomId] = Date.now();
+  try { localStorage.setItem('fantasymap_recent_opened', JSON.stringify(state.recentOpened)); } catch (e) {}
+}
+
 const state = {
   myUid: getOrCreateLocalUid(),
+  recentOpened: loadRecentMap(),
   unlockedRooms: {},
   pendingLockRoomId: null,
   roomId: initialRoomId,
@@ -44,32 +54,31 @@ const state = {
   drawingPoints: [], mouseWorld: { x: 0, y: 0 }, showHoverPreview: false, snapTarget: null, symbolCat: 'すべて',
   syncDetail: '接続確認中...',
   draft: {
-    rail: { name: '路線', company: '', color: '#1e293b', width: 5, jnr: true, doubleLine: false, curved: true },
-    station: { name: '駅', style: 'box', labelPos: 'right', major: true, color: '#1e293b', vertical: false, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, fontSize: 11 },
-    road: { name: '道路', roadType: 'expressway', color: '#16a34a', borderColor: '#14532d', width: 7, curved: true },
-    symbol: { symbolId: 'map_pin', name: '市役所', labelPos: 'right', color: '#ea4335', size: 1.1, fontSize: 12, fontId: 'hiragino_kaku', fontWeight: 600 },
-    text: { text: '地名', size: 18, color: '#1e293b', bold: true, italic: false, halo: true, spacing: 2, rotate: 0, fontId: 'hiragino_kaku' },
-    boundary: { name: '境界線', color: '#64748b', width: 2.5, dash: '8 4 2 4', doubleLine: false, curved: true },
-    terrain: { terrainType: 'plain', autoMerge: true },
-    river: { name: '河川', color: '#38bdf8', width: 6, curved: true }
+    rail: { name: '路線', color: '#1e293b', width: 5, jnr: true, doubleLine: false, dash: '', curved: true, lod: 'wide' },
+    station: { name: '駅', style: 'box', labelPos: 'right', major: true, color: '#1e293b', vertical: false, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, fontSize: 11, code: '', badgeShape: 'none', badgeColor: '#0284c7', lod: 'wide' },
+    road: { name: '道路', roadType: 'expressway', color: '#2da46e', borderColor: '#166534', width: 7, curved: true, lod: 'wide' },
+    symbol: { symbolId: 'map_pin', name: '市役所', labelPos: 'right', color: '#ea4335', size: 1.1, fontSize: 12, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, lod: 'mid' },
+    text: { text: '地名', size: 18, color: '#334155', bold: true, italic: false, halo: true, spacing: 2, rotate: 0, fontId: 'hiragino_kaku', lod: 'wide' },
+    boundary: { name: '境界線', color: '#94a3b8', width: 2.5, dash: '8 4 2 4', doubleLine: false, curved: true, lod: 'mid' },
+    terrain: { terrainType: 'plain', name: '', curved: true, autoMerge: false, lod: 'wide' },
+    river: { name: '河川', color: '#7cc7ed', width: 6, curved: true, lod: 'wide' }
   }
 };
 
-try {
-  const savedUnlocks = sessionStorage.getItem('fantasymap_unlocked_rooms');
-  if (savedUnlocks) state.unlockedRooms = JSON.parse(savedUnlocks);
-} catch (e) {}
+try { const s = sessionStorage.getItem('fantasymap_unlocked_rooms'); if (s) state.unlockedRooms = JSON.parse(s); } catch (e) {}
 
 let db = null, auth = null, fbOnline = false, unsubItems = null, unsubMeta = null, unsubRegistry = null;
 let isPanning = false, spacePressed = false, shiftPressed = false;
 let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
 let draggingItem = null, draggingVertex = null, draggingHandle = null, draggingBase = null;
 let pinchState = null, pendingChoice = null, touchTapCandidate = null;
+let rafDragPending = false, rafDragType = null;
 
 const svgEl = document.getElementById('mapSvg');
 const viewportEl = document.getElementById('viewport');
 const containerEl = document.getElementById('canvasContainer');
 const rightPanelEl = document.getElementById('rightPanel');
+containerEl.style.backgroundColor = MAPPLE_BG;
 
 const uid = (p = 'it') => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 const esc = (s = '') => String(s).replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
@@ -93,16 +102,8 @@ function setSyncStatus(colorClass, detail) {
   state.syncDetail = detail;
 }
 
-function openMobilePanel() {
-  rightPanelEl.classList.remove('hidden');
-  rightPanelEl.classList.add('flex');
-  document.getElementById('toggleRightPanelBtn').classList.add('hidden');
-}
-function closeMobilePanel() {
-  rightPanelEl.classList.add('hidden');
-  rightPanelEl.classList.remove('flex');
-  document.getElementById('toggleRightPanelBtn').classList.remove('hidden');
-}
+function openMobilePanel() { rightPanelEl.classList.remove('hidden'); rightPanelEl.classList.add('flex'); document.getElementById('toggleRightPanelBtn').classList.add('hidden'); }
+function closeMobilePanel() { rightPanelEl.classList.add('hidden'); rightPanelEl.classList.remove('flex'); document.getElementById('toggleRightPanelBtn').classList.remove('hidden'); }
 
 function clientToWorld(cx, cy) {
   const r = svgEl.getBoundingClientRect();
@@ -115,22 +116,24 @@ function updateViewport() {
   updateLodVisibility();
 }
 
+function isLodVisible(lod) {
+  if (!state.lodEnabled || !lod || lod === 'wide') return true;
+  if (lod === 'mid') return state.zoom >= 0.7;
+  if (lod === 'detail') return state.zoom >= 1.4;
+  return true;
+}
+
 function updateLodVisibility() {
+  document.querySelectorAll('[data-lod]').forEach(el => {
+    const lod = el.getAttribute('data-lod');
+    el.style.display = isLodVisible(lod) ? '' : 'none';
+  });
   const hideMinor = state.lodEnabled && state.zoom < 0.75;
   document.querySelectorAll('.minor-station-label').forEach(el => { el.style.display = hideMinor ? 'none' : ''; });
 }
 
-function isRoomOwner(entry) {
-  if (!entry || !entry.ownerUid) return false;
-  return entry.ownerUid === state.myUid;
-}
-
-function canEnterRoom(entry) {
-  if (!entry || !entry.isPrivate) return true;
-  if (isRoomOwner(entry)) return true;
-  return !!state.unlockedRooms[entry.id];
-}
-
+function isRoomOwner(entry) { return !!(entry && entry.ownerUid && entry.ownerUid === state.myUid); }
+function canEnterRoom(entry) { return !entry || !entry.isPrivate || isRoomOwner(entry) || !!state.unlockedRooms[entry.id]; }
 function markRoomUnlocked(roomId) {
   state.unlockedRooms[roomId] = true;
   try { sessionStorage.setItem('fantasymap_unlocked_rooms', JSON.stringify(state.unlockedRooms)); } catch (e) {}
@@ -146,26 +149,17 @@ function updateCurrentMapHeader() {
 
 function renderOwnerAccessUI() {
   const entry = state.mapRegistry[state.roomId];
-  const badge = document.getElementById('ownerBadge');
-  const controls = document.getElementById('ownerControls');
-  const lockedMsg = document.getElementById('ownerLockedMsg');
-  const privToggle = document.getElementById('ownerPrivateToggle');
-  const pwdInput = document.getElementById('ownerPwdInput');
+  const badge = document.getElementById('ownerBadge'), controls = document.getElementById('ownerControls'), lockedMsg = document.getElementById('ownerLockedMsg');
   if (!badge) return;
-
   if (entry && isRoomOwner(entry)) {
-    badge.textContent = 'あなたが作成者';
-    badge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold';
-    controls.classList.remove('hidden');
-    lockedMsg.classList.add('hidden');
-    privToggle.checked = !!entry.isPrivate;
-    pwdInput.value = entry.roomPwd || '';
+    badge.textContent = 'あなたが作成者'; badge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold';
+    controls.classList.remove('hidden'); lockedMsg.classList.add('hidden');
+    document.getElementById('ownerPrivateToggle').checked = !!entry.isPrivate;
+    document.getElementById('ownerPwdInput').value = entry.roomPwd || '';
     document.getElementById('ownerPwdBox').style.display = entry.isPrivate ? '' : 'none';
   } else {
-    badge.textContent = entry?.isPrivate ? '🔒 非公開' : '公開中';
-    badge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold';
-    controls.classList.add('hidden');
-    lockedMsg.classList.remove('hidden');
+    badge.textContent = entry?.isPrivate ? '🔒 非公開' : '公開中'; badge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold';
+    controls.classList.add('hidden'); lockedMsg.classList.remove('hidden');
   }
 }
 
@@ -180,10 +174,7 @@ function openRoomLockModal(entry) {
 
 function tryOpenRoom(roomId) {
   const entry = state.mapRegistry[roomId];
-  if (entry && !canEnterRoom(entry)) {
-    openRoomLockModal(entry);
-    return;
-  }
+  if (entry && !canEnterRoom(entry)) { openRoomLockModal(entry); return; }
   subscribeRoom(roomId);
 }
 
@@ -211,25 +202,14 @@ function renderColorControl(id, label, value) {
 }
 
 function bindColorControl(id, onChange) {
-  const picker = document.getElementById(id);
-  const hexIn = document.getElementById(`${id}_hex`);
-  const dropBtn = document.getElementById(`${id}_drop`);
+  const picker = document.getElementById(id), hexIn = document.getElementById(`${id}_hex`), dropBtn = document.getElementById(`${id}_drop`);
   if (!picker || !hexIn || !dropBtn) return;
-
-  const apply = (val) => {
-    const norm = normalizeHex(val);
-    if (!norm) return;
-    picker.value = norm; hexIn.value = norm.toUpperCase(); onChange(norm);
-  };
+  const apply = (val) => { const norm = normalizeHex(val); if (!norm) return; picker.value = norm; hexIn.value = norm.toUpperCase(); onChange(norm); };
   picker.oninput = e => apply(e.target.value);
   hexIn.onchange = e => { const norm = normalizeHex(e.target.value); if (norm) apply(norm); else hexIn.value = picker.value.toUpperCase(); };
   dropBtn.onclick = async () => {
     if ('EyeDropper' in window) {
-      try {
-        const res = await new window.EyeDropper().open();
-        if (res?.sRGBHex) { apply(res.sRGBHex); showToast(`色 ${res.sRGBHex.toUpperCase()} を取得しました`); }
-        return;
-      } catch (e) { return; }
+      try { const res = await new window.EyeDropper().open(); if (res?.sRGBHex) { apply(res.sRGBHex); showToast(`色 ${res.sRGBHex.toUpperCase()} を取得しました`); } return; } catch (e) { return; }
     }
     state.eyedropperCallback = (hex) => { apply(hex); state.eyedropperCallback = null; showToast(`色 ${hex.toUpperCase()} をコピーしました`); };
     if (window.innerWidth < 768) closeMobilePanel();
@@ -242,6 +222,17 @@ function pickColorFromItem(it) {
   if (it.color) return normalizeHex(it.color);
   if (it.type === 'terrain') return normalizeHex((TERRAIN_TYPES[it.terrainType] || TERRAIN_TYPES.plain).color);
   return null;
+}
+
+function renderLodSelect(id, val = 'wide') {
+  return `
+    <label class="block"><span class="text-slate-500 text-[11px]">ズーム表示ランク</span>
+      <select id="${id}" class="w-full mt-0.5 px-2 py-1 border rounded-lg bg-white text-[11px]">
+        <option value="wide" ${val==='wide'?'selected':''}>広域（常に表示）</option>
+        <option value="mid" ${val==='mid'?'selected':''}>中域（70%以上で表示）</option>
+        <option value="detail" ${val==='detail'?'selected':''}>詳細（140%以上で表示）</option>
+      </select>
+    </label>`;
 }
 
 // ==================== ベジェ曲線 ====================
@@ -259,10 +250,7 @@ function getAutoHandles(pts, i, closed = false) {
 
 function getEffectiveHandles(pts, i, closed = false) {
   const auto = getAutoHandles(pts, i, closed), p = pts[i];
-  return {
-    hIn:  p.hIn  ? { x: p.hIn.x,  y: p.hIn.y }  : auto.hIn,
-    hOut: p.hOut ? { x: p.hOut.x, y: p.hOut.y } : auto.hOut
-  };
+  return { hIn: p.hIn ? { x: p.hIn.x, y: p.hIn.y } : auto.hIn, hOut: p.hOut ? { x: p.hOut.x, y: p.hOut.y } : auto.hOut };
 }
 
 function buildPathD(pts, curved = true, closed = false) {
@@ -280,8 +268,7 @@ function buildPathD(pts, curved = true, closed = false) {
   let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
   for (let i = 0; i < segs; i++) {
     const j = (i + 1) % n, p1 = pts[i], p2 = pts[j];
-    const h1 = getEffectiveHandles(pts, i, closed).hOut;
-    const h2 = getEffectiveHandles(pts, j, closed).hIn;
+    const h1 = getEffectiveHandles(pts, i, closed).hOut, h2 = getEffectiveHandles(pts, j, closed).hIn;
     d += ` C ${(p1.x + h1.x).toFixed(1)} ${(p1.y + h1.y).toFixed(1)}, ${(p2.x + h2.x).toFixed(1)} ${(p2.y + h2.y).toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
   }
   return closed ? d + ' Z' : d;
@@ -293,18 +280,14 @@ function sampleCurveWithSegs(pts, curved, closed = false) {
   const n = pts.length, segs = closed ? n : n - 1;
   for (let i = 0; i < segs; i++) {
     const j = (i + 1) % n, p1 = pts[i], p2 = pts[j];
-    if (!curved) {
-      out.push({ a: p1, b: p2, segIdx: i });
-    } else {
+    if (!curved) out.push({ a: p1, b: p2, segIdx: i });
+    else {
       const h1 = getEffectiveHandles(pts, i, closed).hOut, h2 = getEffectiveHandles(pts, j, closed).hIn;
       const cp1x = p1.x + h1.x, cp1y = p1.y + h1.y, cp2x = p2.x + h2.x, cp2y = p2.y + h2.y;
       let prev = p1;
       for (let s = 1; s <= 10; s++) {
         const t = s / 10, mt = 1 - t;
-        const cur = {
-          x: mt*mt*mt*p1.x + 3*mt*mt*t*cp1x + 3*mt*t*t*cp2x + t*t*t*p2.x,
-          y: mt*mt*mt*p1.y + 3*mt*mt*t*cp1y + 3*mt*t*t*cp2y + t*t*t*p2.y
-        };
+        const cur = { x: mt*mt*mt*p1.x + 3*mt*mt*t*cp1x + 3*mt*t*t*cp2x + t*t*t*p2.x, y: mt*mt*mt*p1.y + 3*mt*mt*t*cp1y + 3*mt*t*t*cp2y + t*t*t*p2.y };
         out.push({ a: prev, b: cur, segIdx: i }); prev = cur;
       }
     }
@@ -322,7 +305,7 @@ function nearestPointOnSegment(p, a, b) {
 
 function findNearestOnItem(item, worldPt) {
   const isPoly = item.type === 'terrain';
-  const segs = sampleCurveWithSegs(item.points, !isPoly && item.curved, isPoly);
+  const segs = sampleCurveWithSegs(item.points, !!item.curved, isPoly);
   let best = null;
   for (const s of segs) {
     const np = nearestPointOnSegment(worldPt, s.a, s.b);
@@ -375,8 +358,7 @@ async function initFirebase() {
     if (cred?.user?.uid) state.myUid = cred.user.uid;
     fbOnline = true;
     setSyncStatus('bg-emerald-400', `オンライン同期中（エリアID: ${state.roomId}）`);
-    subscribeRegistry();
-    tryOpenRoom(state.roomId);
+    subscribeRegistry(); tryOpenRoom(state.roomId);
   } catch (err) {
     fbOnline = false;
     setSyncStatus('bg-rose-500', `認証エラー: ${err?.code || err?.message || 'unknown'}`);
@@ -391,17 +373,12 @@ function subscribeRegistry() {
     const next = { 'nanriku-main': { id: 'nanriku-main', title: '南陸・メイン', desc: '初期エリア', createdAt: 0, isPrivate: false, roomPwd: '', ownerUid: '' } };
     snap.forEach(d => { next[d.id] = { id: d.id, ...d.data() }; });
     state.mapRegistry = next; saveRegistryLocal(); updateCurrentMapHeader(); renderMapRegistryList();
-
-    // URL直接アクセス時など、今開いているエリアが非公開かつ未認証なら即ロック
     const cur = state.mapRegistry[state.roomId];
     if (cur && !canEnterRoom(cur)) {
       if (unsubItems) { unsubItems(); unsubItems = null; }
-      state.items = {}; renderAll();
-      openRoomLockModal(cur);
+      state.items = {}; renderAll(); openRoomLockModal(cur);
     }
-  }, err => {
-    setSyncStatus('bg-rose-500', `同期エラー: ${err?.code || 'permission-denied'}`);
-  });
+  }, err => { setSyncStatus('bg-rose-500', `同期エラー: ${err?.code || 'permission-denied'}`); });
 }
 
 function registerMapEntry(entry) {
@@ -420,7 +397,8 @@ function deleteMapEntry(id) {
 function subscribeRoom(roomId) {
   if (unsubItems) unsubItems();
   if (unsubMeta) unsubMeta();
-  state.roomId = roomId; state.items = {}; state.baseImages = [];
+  state.roomId = roomId; touchRecentRoom(roomId);
+  state.items = {}; state.baseImages = [];
   state.selectedId = null; state.selectedVertexIdx = null; state.selectedBaseId = null; state.pointMoveUnlocked = false;
   if (state.drawingPoints.length) cancelDrawing();
   if (!state.mapRegistry[roomId]) registerMapEntry({ id: roomId, title: roomId, desc: '', createdAt: Date.now(), isPrivate: false, roomPwd: '', ownerUid: state.myUid });
@@ -434,10 +412,7 @@ function subscribeRoom(roomId) {
     snap.forEach(d => { next[d.id] = { id: d.id, ...d.data() }; });
     state.items = next; saveLocal(); renderAll();
     if (state.selectedId && !state.items[state.selectedId]) { state.selectedId = null; state.selectedVertexIdx = null; state.pointMoveUnlocked = false; updateSelectionBars(); renderRightPanel(); }
-  }, err => {
-    setSyncStatus('bg-rose-500', `読込エラー: ${err?.code || 'error'}`);
-    loadLocal(); renderAll();
-  });
+  }, err => { setSyncStatus('bg-rose-500', `読込エラー: ${err?.code || 'error'}`); loadLocal(); renderAll(); });
 
   unsubMeta = onSnapshot(doc(db, 'rooms', roomId, 'meta', 'config'), snap => {
     if (snap.exists()) {
@@ -451,11 +426,7 @@ function subscribeRoom(roomId) {
 
 function saveItem(item) {
   state.items[item.id] = item; saveLocal(); renderAll();
-  if (fbOnline && db) {
-    setDoc(doc(db, 'rooms', state.roomId, 'items', item.id), item).catch(err => {
-      setSyncStatus('bg-rose-500', `書込エラー: ${err?.code || 'error'}`);
-    });
-  }
+  if (fbOnline && db) setDoc(doc(db, 'rooms', state.roomId, 'items', item.id), item).catch(err => setSyncStatus('bg-rose-500', `書込エラー: ${err?.code || 'error'}`));
 }
 function deleteItem(id) {
   delete state.items[id];
@@ -475,18 +446,11 @@ function saveMeta() {
 }
 
 // ==================== 選択中バー制御 ====================
-function setVertexMode(mode) {
-  state.vertexMode = mode;
-  if (mode !== 'move') state.selectedVertexIdx = null;
-  updateSelectionBars(); renderAll();
-}
+function setVertexMode(mode) { state.vertexMode = mode; if (mode !== 'move') state.selectedVertexIdx = null; updateSelectionBars(); renderAll(); }
 
 function updateSelectionBars() {
-  const vBar = document.getElementById('vertexEditBar');
-  const pBar = document.getElementById('pointMoveBar');
-  const sel = state.items[state.selectedId];
-
-  const isLineEditable = state.tool === 'select' && sel && Array.isArray(sel.points) && sel.points.length >= 2 && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin);
+  const vBar = document.getElementById('vertexEditBar'), pBar = document.getElementById('pointMoveBar'), sel = state.items[state.selectedId];
+  const isLineEditable = state.tool === 'select' && sel && Array.isArray(sel.points) && sel.points.length >= 2 && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin || sel.terrainType === 'district');
   if (isLineEditable) {
     vBar.classList.remove('hidden');
     const cls = (active, activeCls) => `px-2 py-1 rounded-lg font-bold text-[11px] transition ${active ? activeCls : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`;
@@ -498,45 +462,28 @@ function updateSelectionBars() {
     const actBox = document.getElementById('vertexSelectedActions');
     if (state.vertexMode === 'move' && state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
       actBox.classList.remove('hidden');
-      const pt = sel.points[state.selectedVertexIdx];
-      const isSmooth = pt.smooth !== false;
-      const smBtn = document.getElementById('vToggleSmoothBtn');
-      smBtn.style.display = sel.curved && sel.type !== 'terrain' ? '' : 'none';
+      const pt = sel.points[state.selectedVertexIdx], isSmooth = pt.smooth !== false, smBtn = document.getElementById('vToggleSmoothBtn');
+      smBtn.style.display = sel.curved ? '' : 'none';
       smBtn.textContent = isSmooth ? '連動: ON' : '片側折れ';
-      smBtn.className = isSmooth
-        ? 'px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold'
-        : 'px-2 py-1 rounded-lg bg-slate-200 border border-slate-400 text-slate-800 text-[10px] font-bold';
-      document.getElementById('vResetHandleBtn').style.display = sel.curved && sel.type !== 'terrain' ? '' : 'none';
-    } else {
-      actBox.classList.add('hidden');
-    }
-  } else {
-    vBar.classList.add('hidden');
-  }
+      smBtn.className = isSmooth ? 'px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold' : 'px-2 py-1 rounded-lg bg-slate-200 border border-slate-400 text-slate-800 text-[10px] font-bold';
+      document.getElementById('vResetHandleBtn').style.display = sel.curved ? '' : 'none';
+    } else actBox.classList.add('hidden');
+  } else vBar.classList.add('hidden');
 
   const isPointSel = state.tool === 'select' && sel && ['station', 'symbol', 'text'].includes(sel.type);
   if (isPointSel) {
     pBar.classList.remove('hidden');
     const btn = document.getElementById('pointMoveToggleBtn');
-    if (state.pointMoveUnlocked) {
-      btn.textContent = '移動ON（画面をドラッグで移動）';
-      btn.className = 'px-2.5 py-1 rounded-lg bg-sky-600 text-white font-bold text-[11px] shadow transition';
-    } else {
-      btn.textContent = '位置固定中（タップで移動ON）';
-      btn.className = 'px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition';
-    }
-  } else {
-    pBar.classList.add('hidden');
-  }
+    btn.textContent = state.pointMoveUnlocked ? '移動ON（画面をドラッグで移動）' : '位置固定中（タップで移動ON）';
+    btn.className = state.pointMoveUnlocked ? 'px-2.5 py-1 rounded-lg bg-sky-600 text-white font-bold text-[11px] shadow transition' : 'px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition';
+  } else pBar.classList.add('hidden');
 }
 
 function addVertexAt(item, segIdx, pt) {
   item.points.splice(segIdx + 1, 0, { x: round1(pt.x), y: round1(pt.y) });
   if (item.type === 'terrain') item.rings = [item.points];
-  state.selectedVertexIdx = segIdx + 1;
-  state.vertexMode = 'move';
-  saveItem(item); updateSelectionBars();
-  showToast('頂点を追加しました');
+  state.selectedVertexIdx = segIdx + 1; state.vertexMode = 'move';
+  saveItem(item); updateSelectionBars(); showToast('頂点を追加しました');
 }
 
 function removeVertex(id, idx) {
@@ -545,8 +492,7 @@ function removeVertex(id, idx) {
   if (it.points.length <= min) { showToast(`最小${min}点のため削除できません`); return; }
   it.points.splice(idx, 1);
   if (it.type === 'terrain') it.rings = [it.points];
-  state.selectedVertexIdx = null;
-  saveItem(it); updateSelectionBars(); showToast('頂点を削除しました');
+  state.selectedVertexIdx = null; saveItem(it); updateSelectionBars(); showToast('頂点を削除しました');
 }
 
 function openVertexChoiceModal(item, nearIdx, insertSegIdx, insertPt) {
@@ -554,14 +500,17 @@ function openVertexChoiceModal(item, nearIdx, insertSegIdx, insertPt) {
   document.getElementById('vertexChoiceModal').classList.remove('hidden');
 }
 
-// ==================== エリア一覧 ====================
+// ==================== エリア一覧（最近開いた順＆名前変更） ====================
 function renderMapRegistryList() {
   const box = document.getElementById('mapRegistryList');
-  const entries = Object.values(state.mapRegistry).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  const entries = Object.values(state.mapRegistry).sort((a, b) => {
+    const ra = state.recentOpened[a.id] || 0, rb = state.recentOpened[b.id] || 0;
+    if (rb !== ra) return rb - ra;
+    return (b.createdAt || 0) - (a.createdAt || 0);
+  });
   box.innerHTML = '';
   entries.forEach(m => {
-    const isCurrent = m.id === state.roomId;
-    const owner = isRoomOwner(m);
+    const isCurrent = m.id === state.roomId, owner = isRoomOwner(m);
     const card = document.createElement('div');
     card.className = `p-2.5 rounded-xl border flex items-center justify-between gap-2 ${isCurrent ? 'bg-indigo-50 border-indigo-400' : 'bg-white border-slate-200 hover:bg-slate-50'}`;
     card.innerHTML = `
@@ -575,14 +524,16 @@ function renderMapRegistryList() {
         <div class="text-[10px] text-slate-500 truncate font-mono">ID: ${esc(m.id)}${m.desc ? ` / ${esc(m.desc)}` : ''}</div>
       </div>
       <div class="flex items-center gap-1 shrink-0">
-        <button class="copy-area-url px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[10px] font-semibold">URL</button>
-        ${!isCurrent ? '<button class="open-area-btn px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold">開く</button>' : ''}
+        <button class="rename-area-btn px-1.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[10px] font-semibold" title="名前を変更">名前変更</button>
+        <button class="copy-area-url px-1.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[10px] font-semibold">URL</button>
+        ${!isCurrent ? '<button class="open-area-btn px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold">開く</button>' : ''}
         ${(state.isAdmin || owner) && m.id !== 'nanriku-main' ? '<button class="del-area-btn px-1.5 py-1 rounded-lg text-rose-600 hover:bg-rose-50 text-[10px] font-bold">削除</button>' : ''}
       </div>`;
-    card.querySelectorAll('.open-area-btn').forEach(el => el.onclick = () => {
-      document.getElementById('mapListModal').classList.add('hidden');
-      tryOpenRoom(m.id);
-    });
+    card.querySelectorAll('.open-area-btn').forEach(el => el.onclick = () => { document.getElementById('mapListModal').classList.add('hidden'); tryOpenRoom(m.id); });
+    card.querySelector('.rename-area-btn').onclick = () => {
+      const nextTitle = prompt('新しいマップ名を入力してください：', m.title || m.id);
+      if (nextTitle && nextTitle.trim()) { registerMapEntry({ ...m, title: nextTitle.trim() }); showToast('マップ名を変更しました'); }
+    };
     card.querySelector('.copy-area-url').onclick = () => copyShareUrl(m.id, m.title || m.id);
     const delBtn = card.querySelector('.del-area-btn');
     if (delBtn) delBtn.onclick = () => { if (confirm(`エリア「${m.title || m.id}」を一覧から削除しますか？`)) deleteMapEntry(m.id); };
@@ -617,25 +568,35 @@ function mergeOverlappingTerrains(targetItem) {
   for (const other of sameType) {
     try {
       const of = ringsToTurfPoly(other.rings || [other.points]);
-      if (!turf.booleanDisjoint(current, of)) {
-        const u = turf.union(turf.featureCollection([current, of]));
-        if (u) { current = u; mergedIds.push(other.id); }
-      }
+      if (!turf.booleanDisjoint(current, of)) { const u = turf.union(turf.featureCollection([current, of])); if (u) { current = u; mergedIds.push(other.id); } }
     } catch (e) {}
   }
   if (mergedIds.length) {
     const list = turfGeomToRingsList(current.geometry);
     deleteItemsBatch([targetItem.id, ...mergedIds]);
-    list.forEach(rings => saveItem({ id: uid('ter'), type: 'terrain', terrainType: targetItem.terrainType, points: rings[0], rings }));
+    list.forEach(rings => saveItem({ id: uid('ter'), type: 'terrain', terrainType: targetItem.terrainType, name: targetItem.name || '', curved: !!targetItem.curved, lod: targetItem.lod || 'wide', points: rings[0], rings }));
     showToast(`重なった地形を${mergedIds.length + 1}個合体しました`);
   }
 }
 
-// ==================== 描画エンジン ====================
+// ==================== 描画エンジン（高速部分再描画対応） ====================
 function renderAll() {
   renderBaseImages(); renderLayer('terrain'); renderLayer('river'); renderLayer('boundary');
   renderRoads(); renderRails(); renderLayer('station'); renderLayer('symbol'); renderLayer('text');
   renderDraftLayer(); updateLodVisibility();
+}
+
+function scheduleDragRender(type) {
+  rafDragType = type;
+  if (rafDragPending) return;
+  rafDragPending = true;
+  requestAnimationFrame(() => {
+    rafDragPending = false;
+    if (rafDragType === 'road') renderRoads();
+    else if (rafDragType === 'rail') renderRails();
+    else if (rafDragType) renderLayer(rafDragType);
+    renderDraftLayer();
+  });
 }
 
 function renderBaseImages() {
@@ -644,10 +605,8 @@ function renderBaseImages() {
   state.baseImages.forEach(img => {
     if (!img.visible) return;
     g.appendChild(createSvg('image', {
-      href: img.dataUrl, x: img.x, y: img.y,
-      width: (img.w || 1000) * (img.scale / 100), height: (img.h || 700) * (img.scale / 100),
-      opacity: (img.opacity ?? 80) / 100,
-      style: `filter: saturate(${img.saturate ?? 100}%); cursor: ${state.isAdmin && state.dragBaseMode ? 'move' : 'default'};`,
+      href: img.dataUrl, x: img.x, y: img.y, width: (img.w || 1000) * (img.scale / 100), height: (img.h || 700) * (img.scale / 100),
+      opacity: (img.opacity ?? 80) / 100, style: `filter: saturate(${img.saturate ?? 100}%); cursor: ${state.isAdmin && state.dragBaseMode ? 'move' : 'default'};`,
       'data-base-id': img.id, 'pointer-events': state.isAdmin && state.dragBaseMode ? 'all' : 'none'
     }));
   });
@@ -658,11 +617,12 @@ function renderRoads() {
   g.innerHTML = ''; g.style.display = state.layers.road ? '' : 'none';
   const gB = createSvg('g'), gF = createSvg('g'), gH = createSvg('g');
   Object.values(state.items).filter(it => it.type === 'road').forEach(it => {
-    const d = buildPathD(it.points, it.curved), isSel = it.id === state.selectedId;
-    gB.appendChild(createSvg('path', { d, fill:'none', stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.borderColor||'#334155'), 'stroke-width': (it.width||6) + (isSel ? 5 : 2.6), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-    gF.appendChild(createSvg('path', { d, fill:'none', stroke: it.color||'#f59e0b', 'stroke-width': it.width||6, 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-    if (it.roadType === 'expressway') gF.appendChild(createSvg('path', { d, fill:'none', stroke:'#ffffff', 'stroke-width':1.2, 'stroke-dasharray':'6 6', opacity:0.85 }));
-    gH.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class:'selectable-item', style: isSel && state.vertexMode === 'shift' ? 'cursor:move' : 'cursor:pointer' }));
+    const d = buildPathD(it.points, it.curved), isSel = it.id === state.selectedId, lod = it.lod || 'wide';
+    const visStyle = isLodVisible(lod) ? '' : 'display:none;';
+    gB.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.borderColor||'#334155'), 'stroke-width': (it.width||6) + (isSel ? 5 : 2.6), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
+    gF.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: it.color||'#f59e0b', 'stroke-width': it.width||6, 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
+    if (it.roadType === 'expressway') gF.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width':1.2, 'stroke-dasharray':'6 6', opacity:0.85 }));
+    gH.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.vertexMode === 'shift' ? 'move' : 'pointer'}` }));
   });
   g.append(gB, gF, gH);
 }
@@ -672,12 +632,13 @@ function renderRails() {
   g.innerHTML = ''; g.style.display = state.layers.rail ? '' : 'none';
   const gHalo = createSvg('g'), gMain = createSvg('g'), gHit = createSvg('g');
   Object.values(state.items).filter(it => it.type === 'rail').forEach(it => {
-    const d = buildPathD(it.points, it.curved), w = it.width || 5, isSel = it.id === state.selectedId;
-    gHalo.appendChild(createSvg('path', { d, fill:'none', stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#6366f1') : '#ffffff', 'stroke-width': w + (isSel ? 6 : 3), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-    gMain.appendChild(createSvg('path', { d, fill:'none', stroke: it.color||'#1e293b', 'stroke-width': w, 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-    if (it.jnr) gMain.appendChild(createSvg('path', { d, fill:'none', stroke:'#ffffff', 'stroke-width': Math.max(1.8, w - 2.2), 'stroke-dasharray': `${w * 2.2} ${w * 2.2}` }));
-    else if (it.doubleLine) gMain.appendChild(createSvg('path', { d, fill:'none', stroke:'#ffffff', 'stroke-width': Math.max(1.4, w * 0.38) }));
-    gHit.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': Math.max(24, w + 16), 'data-id': it.id, class:'selectable-item', style: isSel && state.vertexMode === 'shift' ? 'cursor:move' : 'cursor:pointer' }));
+    const d = buildPathD(it.points, it.curved), w = it.width || 5, isSel = it.id === state.selectedId, lod = it.lod || 'wide';
+    const visStyle = isLodVisible(lod) ? '' : 'display:none;';
+    gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#6366f1') : '#ffffff', 'stroke-width': w + (isSel ? 6 : 3), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
+    gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: it.color||'#1e293b', 'stroke-width': w, 'stroke-dasharray': it.dash || '', 'stroke-linecap': it.dash ? 'butt' : 'round', 'stroke-linejoin':'round' }));
+    if (it.jnr) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(1.8, w - 2.2), 'stroke-dasharray': `${w * 2.2} ${w * 2.2}` }));
+    else if (it.doubleLine && !it.dash) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(1.4, w * 0.38) }));
+    gHit.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, w + 16), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.vertexMode === 'shift' ? 'move' : 'pointer'}` }));
   });
   g.append(gHalo, gMain, gHit);
 }
@@ -686,28 +647,45 @@ function renderLayer(type) {
   const g = document.getElementById(`layer-${type}`);
   g.innerHTML = ''; g.style.display = state.layers[type] ? '' : 'none';
   Object.values(state.items).filter(it => it.type === type).forEach(it => {
-    const isSel = it.id === state.selectedId;
+    const isSel = it.id === state.selectedId, lod = it.lod || 'wide', visStyle = isLodVisible(lod) ? '' : 'display:none;';
     if (type === 'terrain') {
       const tDef = TERRAIN_TYPES[it.terrainType] || TERRAIN_TYPES.plain;
-      const d = (it.rings || [it.points]).map(r => buildPathD(r, false, true)).join(' ');
-      g.appendChild(createSvg('path', { d, fill: tDef.color, 'fill-rule':'evenodd', stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : tDef.stroke, 'stroke-width': isSel ? 3 : 1.2, opacity: 0.78, 'data-id': it.id, class: state.isAdmin ? 'selectable-item' : '', 'pointer-events': state.isAdmin ? 'all' : 'none', style: state.isAdmin && isSel && state.vertexMode === 'shift' ? 'cursor:move' : '' }));
+      const isDist = !!tDef.isDistrict;
+      const canEdit = state.isAdmin || isDist;
+      const d = (it.rings || [it.points]).map(r => buildPathD(r, !!it.curved, true)).join(' ');
+      const tg = createSvg('g', { 'data-lod': lod, style: visStyle });
+      tg.appendChild(createSvg('path', {
+        d, fill: tDef.color, 'fill-rule':'evenodd',
+        stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : tDef.stroke,
+        'stroke-width': isSel ? 3 : (isDist ? 1.6 : 1.2), 'stroke-dasharray': isDist ? '5 3' : '',
+        opacity: isDist ? 0.35 : 0.85, 'data-id': it.id, class: canEdit ? 'selectable-item' : '',
+        'pointer-events': canEdit ? 'all' : 'none', style: canEdit && isSel && state.vertexMode === 'shift' ? 'cursor:move' : ''
+      }));
+      if (it.name && it.points?.length >= 3) {
+        const cx = it.points.reduce((s, p) => s + p.x, 0) / it.points.length;
+        const cy = it.points.reduce((s, p) => s + p.y, 0) / it.points.length;
+        const tx = createSvg('text', { x: cx, y: cy, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': 13, 'font-weight': 700, fill: '#475569', class:'map-halo-sm', 'pointer-events':'none' });
+        tx.textContent = it.name; tg.appendChild(tx);
+      }
+      g.appendChild(tg);
     } else if (type === 'river') {
       const d = buildPathD(it.points, it.curved);
-      g.appendChild(createSvg('path', { d, fill:'none', stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.color||'#38bdf8'), 'stroke-width': (it.width||6) + (isSel ? 3 : 0), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-      g.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class: state.isAdmin ? 'selectable-item' : '', 'pointer-events': state.isAdmin ? 'all' : 'none', style: state.isAdmin && isSel && state.vertexMode === 'shift' ? 'cursor:move' : '' }));
+      const rg = createSvg('g', { 'data-lod': lod, style: visStyle });
+      rg.appendChild(createSvg('path', { d, fill:'none', stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.color||'#7cc7ed'), 'stroke-width': (it.width||6) + (isSel ? 3 : 0), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
+      rg.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class: state.isAdmin ? 'selectable-item' : '', 'pointer-events': state.isAdmin ? 'all' : 'none' }));
+      g.appendChild(rg);
     } else if (type === 'boundary') {
       const d = buildPathD(it.points, it.curved), w = it.width || 2.5;
-      if (isSel) g.appendChild(createSvg('path', { d, fill:'none', stroke: state.vertexMode === 'shift' ? '#0284c7' : '#6366f1', 'stroke-width': w + 5, opacity: 0.4 }));
-      g.appendChild(createSvg('path', { d, fill:'none', stroke: it.color||'#64748b', 'stroke-width': w, 'stroke-dasharray': it.dash || '' }));
-      if (it.doubleLine) g.appendChild(createSvg('path', { d, fill:'none', stroke:'#ffffff', 'stroke-width': Math.max(1, w * 0.4) }));
-      g.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': 24, 'data-id': it.id, class:'selectable-item', style: isSel && state.vertexMode === 'shift' ? 'cursor:move' : 'cursor:pointer' }));
+      const bg = createSvg('g', { 'data-lod': lod, style: visStyle });
+      if (isSel) bg.appendChild(createSvg('path', { d, fill:'none', stroke: state.vertexMode === 'shift' ? '#0284c7' : '#6366f1', 'stroke-width': w + 5, opacity: 0.4 }));
+      bg.appendChild(createSvg('path', { d, fill:'none', stroke: it.color||'#94a3b8', 'stroke-width': w, 'stroke-dasharray': it.dash || '' }));
+      if (it.doubleLine) bg.appendChild(createSvg('path', { d, fill:'none', stroke:'#ffffff', 'stroke-width': Math.max(1, w * 0.4) }));
+      bg.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': 24, 'data-id': it.id, class:'selectable-item', style: isSel && state.vertexMode === 'shift' ? 'cursor:move' : 'cursor:pointer' }));
+      g.appendChild(bg);
     } else if (type === 'station') {
-      const sg = createSvg('g', { transform: `translate(${it.x}, ${it.y})`, 'data-id': it.id, class:'selectable-item', style: isSel && state.pointMoveUnlocked ? 'cursor:move' : 'cursor:pointer' });
-      const color = it.color || '#1e293b', name = it.name || '駅';
-      const rot = it.rotate || 0, isVert = !!it.vertical;
-      const ff = getFontFamily(it.fontId), fw = it.fontWeight || (it.major ? 700 : 500);
-      const fs = it.fontSize || (it.style === 'box' ? 11 : (it.major ? 12 : 10.5));
-
+      const sg = createSvg('g', { transform: `translate(${it.x}, ${it.y})`, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.pointMoveUnlocked ? 'move' : 'pointer'}` });
+      const color = it.color || '#1e293b', name = it.name || '駅', rot = it.rotate || 0, isVert = !!it.vertical;
+      const ff = getFontFamily(it.fontId), fw = it.fontWeight || (it.major ? 700 : 500), fs = it.fontSize || (it.style === 'box' ? 11 : (it.major ? 12 : 10.5));
       if (it.style === 'box') {
         const boxG = createSvg('g', { transform: rot ? `rotate(${rot})` : '' });
         if (isVert) {
@@ -727,51 +705,42 @@ function renderLayer(type) {
         if (it.style === 'square') sg.appendChild(createSvg('rect', { x:-r, y:-r, width:r*2, height:r*2, fill:'#ffffff', stroke: isSel ? '#4f46e5' : color, 'stroke-width': isSel ? 3 : 2 }));
         else sg.appendChild(createSvg('circle', { cx:0, cy:0, r:r, fill:'#ffffff', stroke: isSel ? '#4f46e5' : color, 'stroke-width': isSel ? 3 : 2 }));
         const off = r + 4;
-        const cfg = {
-          right:  { x: off,  y: 0,    a: isVert ? 'middle' : 'start',  b: 'central' },
-          left:   { x: -off, y: 0,    a: isVert ? 'middle' : 'end',    b: 'central' },
-          top:    { x: 0,    y: -off, a: 'middle', b: isVert ? 'end' : 'auto' },
-          bottom: { x: 0,    y: off,  a: 'middle', b: isVert ? 'start' : 'hanging' }
-        }[it.labelPos || 'right'];
+        const cfg = { right:{x:off,y:0,a:isVert?'middle':'start',b:'central'}, left:{x:-off,y:0,a:isVert?'middle':'end',b:'central'}, top:{x:0,y:-off,a:'middle',b:isVert?'end':'auto'}, bottom:{x:0,y:off,a:'middle',b:isVert?'start':'hanging'} }[it.labelPos || 'right'];
         const lblG = createSvg('g', { transform: `translate(${cfg.x}, ${cfg.y}) ${rot ? `rotate(${rot})` : ''}` });
         const tx = createSvg('text', { x: 0, y: 0, 'text-anchor': cfg.a, 'dominant-baseline': cfg.b, 'font-size': fs, 'font-weight': fw, fill: color, class: `map-halo-sm ${it.major ? '' : 'minor-station-label'}`, style: `font-family:${ff};${isVert ? 'writing-mode:vertical-rl;text-orientation:upright;' : ''}` });
         tx.textContent = name; lblG.appendChild(tx); sg.appendChild(lblG);
+      }
+      // 駅ナンバリングバッジ
+      if (it.code && it.badgeShape && it.badgeShape !== 'none') {
+        const bc = it.badgeColor || color, bw = Math.max(20, it.code.length * 6.5 + 8), bh = 16;
+        const bg = createSvg('g', { transform: `translate(0, ${-(fs * 1.4 + 8)})` });
+        if (it.badgeShape === 'circle') bg.appendChild(createSvg('circle', { cx: 0, cy: 0, r: Math.max(10, bw/2), fill: '#ffffff', stroke: bc, 'stroke-width': 2.2 }));
+        else bg.appendChild(createSvg('rect', { x: -bw/2, y: -bh/2, width: bw, height: bh, rx: 3.5, fill: '#ffffff', stroke: bc, 'stroke-width': 2.2 }));
+        const btx = createSvg('text', { x: 0, y: 0, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': 8.5, 'font-weight': 800, fill: '#0f172a', style: 'font-family:"din-2014","helvetica-lt-pro",sans-serif;' });
+        btx.textContent = it.code; bg.appendChild(btx); sg.appendChild(bg);
       }
       sg.appendChild(createSvg('circle', { cx:0, cy:0, r: Math.max(16, fs * 1.4), fill:'transparent' }));
       g.appendChild(sg);
     } else if (type === 'symbol') {
       const sym = SYMBOLS.find(s => s.id === it.symbolId) || SYMBOLS[0];
-      const sg = createSvg('g', { transform: `translate(${it.x}, ${it.y})`, 'data-id': it.id, class:'selectable-item', style: isSel && state.pointMoveUnlocked ? 'cursor:move' : 'cursor:pointer' });
-      const sc = it.size || 1, fs = it.fontSize || 12, isPin = it.symbolId === 'map_pin';
+      const sg = createSvg('g', { transform: `translate(${it.x}, ${it.y})`, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.pointMoveUnlocked ? 'move' : 'pointer'}` });
+      const sc = it.size || 1, fs = it.fontSize || 12, isPin = it.symbolId === 'map_pin', rot = it.rotate || 0;
       const ff = getFontFamily(it.fontId), fw = it.fontWeight || 600;
       if (isSel) sg.appendChild(createSvg('circle', { cx:0, cy: isPin ? -11 * sc : 0, r:13 * sc, fill: state.pointMoveUnlocked ? 'rgba(2,132,199,0.16)' : 'rgba(79,70,229,0.12)', stroke: state.pointMoveUnlocked ? '#0284c7' : '#4f46e5', 'stroke-width':1.6, 'stroke-dasharray':'3 2' }));
-      const iconG = createSvg('g', { transform: `scale(${sc})`, style: `color: ${it.color || '#1e293b'}` });
+      const iconG = createSvg('g', { transform: `rotate(${rot}) scale(${sc})`, style: `color: ${it.color || '#1e293b'}` });
       iconG.innerHTML = sym.svg; sg.appendChild(iconG);
       if (it.name) {
-        let cfg;
-        if (isPin) {
-          cfg = {
-            right:  { x: 10 * sc,  y: -11 * sc,               anchor: 'start',  base: 'central' },
-            left:   { x: -10 * sc, y: -11 * sc,               anchor: 'end',    base: 'central' },
-            top:    { x: 0,        y: -(23 * sc + fs * 0.45), anchor: 'middle', base: 'central' },
-            bottom: { x: 0,        y: (5 + fs * 0.55),        anchor: 'middle', base: 'central' }
-          }[it.labelPos || 'right'];
-        } else {
-          const off = (it.symbolId === 'dot' ? 6 : 11) * sc;
-          cfg = {
-            right:  { x: off,  y: 0,                  anchor: 'start',  base: 'central' },
-            left:   { x: -off, y: 0,                  anchor: 'end',    base: 'central' },
-            top:    { x: 0,    y: -(off + fs * 0.45), anchor: 'middle', base: 'central' },
-            bottom: { x: 0,    y:  (off + fs * 0.55), anchor: 'middle', base: 'central' }
-          }[it.labelPos || 'right'];
-        }
+        const off = (it.symbolId === 'dot' ? 6 : 11) * sc;
+        const cfg = isPin
+          ? { right:{x:10*sc,y:-11*sc,anchor:'start',base:'central'}, left:{x:-10*sc,y:-11*sc,anchor:'end',base:'central'}, top:{x:0,y:-(23*sc+fs*0.45),anchor:'middle',base:'central'}, bottom:{x:0,y:(5+fs*0.55),anchor:'middle',base:'central'} }[it.labelPos || 'right']
+          : { right:{x:off,y:0,anchor:'start',base:'central'}, left:{x:-off,y:0,anchor:'end',base:'central'}, top:{x:0,y:-(off+fs*0.45),anchor:'middle',base:'central'}, bottom:{x:0,y:(off+fs*0.55),anchor:'middle',base:'central'} }[it.labelPos || 'right'];
         const tx = createSvg('text', { x: cfg.x, y: cfg.y, 'text-anchor': cfg.anchor, 'dominant-baseline': cfg.base, 'font-size': fs, 'font-weight': fw, fill: it.color || '#1e293b', class: 'map-halo-sm', style: `font-family:${ff};` });
         tx.textContent = it.name; sg.appendChild(tx);
       }
       sg.appendChild(createSvg('circle', { cx:0, cy: isPin ? -10 * sc : 0, r: Math.max(16, 13 * sc), fill:'transparent' }));
       g.appendChild(sg);
     } else if (type === 'text') {
-      const tg = createSvg('g', { transform: `translate(${it.x}, ${it.y}) rotate(${it.rotate || 0})`, 'data-id': it.id, class:'selectable-item', style: isSel && state.pointMoveUnlocked ? 'cursor:move' : 'cursor:pointer' });
+      const tg = createSvg('g', { transform: `translate(${it.x}, ${it.y}) rotate(${it.rotate || 0})`, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.pointMoveUnlocked ? 'move' : 'pointer'}` });
       const inner = createSvg('g', { transform: it.italic ? 'skewX(-12)' : '' });
       const ff = getFontFamily(it.fontId);
       const tx = createSvg('text', { x:0, y:0, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': it.size || 16, 'font-weight': it.bold ? 700 : 400, 'font-style': it.italic ? 'italic' : 'normal', 'letter-spacing': `${it.spacing || 0}px`, fill: it.color || '#1e293b', class: it.halo !== false ? 'map-halo' : '', style: `font-family:${ff};` });
@@ -790,7 +759,7 @@ function renderDraftLayer() {
   g.innerHTML = '';
 
   if (state.drawingPoints.length > 0) {
-    const isPoly = state.tool === 'terrain', curved = !isPoly && (state.draft[state.tool]?.curved ?? true), z = state.zoom;
+    const isPoly = state.tool === 'terrain', curved = state.draft[state.tool]?.curved ?? true, z = state.zoom;
     if (state.drawingPoints.length >= 2) {
       g.appendChild(createSvg('path', { d: buildPathD(state.drawingPoints, curved, isPoly), fill: isPoly ? 'rgba(79,70,229,0.18)' : 'none', stroke: '#4f46e5', 'stroke-width': 3 / z, 'pointer-events': 'none' }));
     }
@@ -806,35 +775,32 @@ function renderDraftLayer() {
   }
 
   const sel = state.items[state.selectedId];
-  if (state.tool === 'select' && sel && Array.isArray(sel.points) && sel.points.length >= 2 && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin)) {
+  if (state.tool === 'select' && sel && Array.isArray(sel.points) && sel.points.length >= 2 && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin || sel.terrainType === 'district')) {
     if (state.vertexMode === 'shift') return;
     const pts = sel.points, isPoly = sel.type === 'terrain', z = state.zoom;
 
     if (state.vertexMode === 'add') {
       const np = findNearestOnItem(sel, state.mouseWorld);
-      if (np && np.dist < 32 / z) {
-        g.appendChild(createSvg('circle', { cx: np.x, cy: np.y, r: 7 / z, fill: 'rgba(16,185,129,0.35)', stroke: '#059669', 'stroke-width': 2 / z, 'pointer-events': 'none' }));
-      }
+      if (np && np.dist < 32 / z) g.appendChild(createSvg('circle', { cx: np.x, cy: np.y, r: 7 / z, fill: 'rgba(16,185,129,0.35)', stroke: '#059669', 'stroke-width': 2 / z, 'pointer-events': 'none' }));
     }
 
-    if (state.vertexMode === 'move' && !isPoly && sel.curved && state.selectedVertexIdx !== null && pts[state.selectedVertexIdx]) {
+    if (state.vertexMode === 'move' && sel.curved && state.selectedVertexIdx !== null && pts[state.selectedVertexIdx]) {
       const idx = state.selectedVertexIdx, p = pts[idx];
-      const { hIn, hOut } = getEffectiveHandles(pts, idx, false);
+      const { hIn, hOut } = getEffectiveHandles(pts, idx, isPoly);
       const drawHandle = (kind, h) => {
         const hx = p.x + h.x, hy = p.y + h.y, sz = 9 / z;
         g.appendChild(createSvg('line', { x1: p.x, y1: p.y, x2: hx, y2: hy, stroke: '#f97316', 'stroke-width': 1.8 / z, 'stroke-dasharray': `${4/z} ${2.5/z}`, 'pointer-events': 'none' }));
         const hg = createSvg('g', { class: 'bezier-handle', 'data-item-id': sel.id, 'data-vertex-index': idx, 'data-handle-kind': kind, style: 'cursor:grab' });
-        hg.appendChild(createSvg('circle', { cx: hx, cy: hy, r: 15 / z, fill: 'transparent' }));
+        hg.appendChild(createSvg('circle', { cx: hx, cy: hy, r: 16 / z, fill: 'transparent' }));
         hg.appendChild(createSvg('rect', { x: hx - sz/2, y: hy - sz/2, width: sz, height: sz, rx: 1.5/z, fill: '#ffffff', stroke: '#ea580c', 'stroke-width': 2.2 / z }));
         g.appendChild(hg);
       };
-      if (idx > 0) drawHandle('hIn', hIn);
-      if (idx < pts.length - 1) drawHandle('hOut', hOut);
+      if (isPoly || idx > 0) drawHandle('hIn', hIn);
+      if (isPoly || idx < pts.length - 1) drawHandle('hOut', hOut);
     }
 
     pts.forEach((p, i) => {
-      const isSelV = state.vertexMode === 'move' && state.selectedVertexIdx === i;
-      const isDelMode = state.vertexMode === 'delete';
+      const isSelV = state.vertexMode === 'move' && state.selectedVertexIdx === i, isDelMode = state.vertexMode === 'delete';
       const vg = createSvg('g', { class: 'vertex-handle', 'data-item-id': sel.id, 'data-vertex-index': i, style: isDelMode ? 'cursor:pointer' : 'cursor:move' });
       vg.appendChild(createSvg('circle', { cx: p.x, cy: p.y, r: 16 / z, fill: 'transparent' }));
       vg.appendChild(createSvg('circle', { cx: p.x, cy: p.y, r: (isSelV ? 7.5 : 6) / z, fill: isDelMode ? '#ffe4e6' : (isSelV ? '#f97316' : '#ffffff'), stroke: isDelMode ? '#e11d48' : (isSelV ? '#ffffff' : '#2563eb'), 'stroke-width': 2.2 / z }));
@@ -851,13 +817,10 @@ function renderDraftLayer() {
   }
 }
 
-// ==================== 画像書き出し機能 ====================
+// ==================== 画像書き出し（クラッシュ防止強化） ====================
 function getContentBounds() {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  const addPt = (x, y, pad = 60) => {
-    minX = Math.min(minX, x - pad); minY = Math.min(minY, y - pad);
-    maxX = Math.max(maxX, x + pad); maxY = Math.max(maxY, y + pad);
-  };
+  const addPt = (x, y, pad = 60) => { minX = Math.min(minX, x - pad); minY = Math.min(minY, y - pad); maxX = Math.max(maxX, x + pad); maxY = Math.max(maxY, y + pad); };
   Object.values(state.items).forEach(it => {
     if (Array.isArray(it.points)) it.points.forEach(p => addPt(p.x, p.y, 70));
     if (typeof it.x === 'number' && typeof it.y === 'number') addPt(it.x, it.y, 90);
@@ -899,7 +862,7 @@ function exportMapImage() {
       const cDraft = clone.getElementById('layer-draft');
       if (cDraft) cDraft.remove();
 
-      const bgRect = createSvg('rect', { x: box.x - 100, y: box.y - 100, width: box.w + 200, height: box.h + 200, fill: '#eef5f9' });
+      const bgRect = createSvg('rect', { x: box.x - 100, y: box.y - 100, width: box.w + 200, height: box.h + 200, fill: MAPPLE_BG });
       cVp.insertBefore(bgRect, cVp.firstChild);
 
       const svgStr = new XMLSerializer().serializeToString(clone);
@@ -911,44 +874,43 @@ function exportMapImage() {
         showToast('SVG画像を保存しました'); resetBtn(); return;
       }
 
-      const maxDim = window.innerWidth < 768 ? 2560 : 4096;
-      let outW = Math.max(1, Math.round(box.w * scale));
-      let outH = Math.max(1, Math.round(box.h * scale));
-      let capped = false;
+      const isMobile = window.innerWidth < 768;
+      const maxDim = isMobile ? 1600 : 3200;
+      let outW = Math.max(1, Math.round(box.w * scale)), outH = Math.max(1, Math.round(box.h * scale)), capped = false;
       if (outW > maxDim || outH > maxDim) {
         const ratio = maxDim / Math.max(outW, outH);
-        outW = Math.max(1, Math.round(outW * ratio));
-        outH = Math.max(1, Math.round(outH * ratio));
-        capped = true;
+        outW = Math.max(1, Math.round(outW * ratio)); outH = Math.max(1, Math.round(outH * ratio)); capped = true;
       }
 
       const img = new Image();
       const url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
       img.onload = () => {
+        const canvas = document.createElement('canvas');
         try {
-          const canvas = document.createElement('canvas');
           canvas.width = outW; canvas.height = outH;
           const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#eef5f9'; ctx.fillRect(0, 0, outW, outH);
+          ctx.fillStyle = MAPPLE_BG; ctx.fillRect(0, 0, outW, outH);
           ctx.drawImage(img, 0, 0, outW, outH);
           URL.revokeObjectURL(url);
-
           const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
           canvas.toBlob(blob => {
+            canvas.width = 0; canvas.height = 0;
             if (!blob) { showToast('画像生成に失敗しました'); resetBtn(); return; }
-            const a = document.createElement('a');
-            const dlUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a'), dlUrl = URL.createObjectURL(blob);
             a.href = dlUrl; a.download = `${state.roomId}_${outW}x${outH}.${format === 'jpeg' ? 'jpg' : 'png'}`; a.click();
             setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
-            showToast(capped ? `安全サイズ(${outW}×${outH})に調整して保存しました` : `${format.toUpperCase()}（${outW}×${outH}）を保存しました`);
+            showToast(capped ? `安全サイズ(${outW}×${outH})で保存しました` : `${format.toUpperCase()}（${outW}×${outH}）を保存しました`);
             resetBtn();
           }, mime, quality);
-        } catch (err) { URL.revokeObjectURL(url); showToast('画像サイズが大きすぎるため失敗しました'); resetBtn(); }
+        } catch (err) {
+          canvas.width = 0; canvas.height = 0; URL.revokeObjectURL(url);
+          showToast('メモリ不足のため保存できませんでした（範囲を狭めてお試しください）'); resetBtn();
+        }
       };
       img.onerror = () => { URL.revokeObjectURL(url); showToast('画像変換に失敗しました'); resetBtn(); };
       img.src = url;
     } catch (e) { showToast('画像書き出しでエラーが発生しました'); resetBtn(); }
-  }, 40);
+  }, 50);
 }
 
 // ==================== 右（スマホ下）パネル ====================
@@ -970,25 +932,21 @@ function renderSymbolPicker(currentId, btnClass) {
 function renderRightPanel() {
   const panel = document.getElementById('panelProps');
   const sel = state.items[state.selectedId];
-  if (state.tool === 'select' && sel) {
-    panel.innerHTML = renderSelectedEditorHTML(sel);
-    bindSelectedEditorEvents(sel);
-    return;
-  }
+  if (state.tool === 'select' && sel) { panel.innerHTML = renderSelectedEditorHTML(sel); bindSelectedEditorEvents(sel); return; }
   if (state.tool === 'select' || state.tool === 'pan') {
     panel.innerHTML = `
       <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-slate-600">
         <div class="font-bold text-slate-800">操作ガイド</div>
         <ul class="list-disc pl-4 space-y-1 text-[11px]">
-          <li><b>自動選択</b>：作成ツール中でも、置いた駅・線・文字を押すと自動で選択編集になります</li>
-          <li><b>頂点の移動</b>：線を選択し、頂点（○）の近くをドラッグして移動</li>
-          <li><b>線・道路の全体移動</b>：上の <b>「全体を移動」</b> を押してドラッグ</li>
-          <li><b>記号・駅・文字の移動</b>：上の <b>「位置固定中」</b> を押して青色（移動ON）にして画面をドラッグ</li>
+          <li><b>自動選択</b>：作成ツール中でも置いた駅・線・文字を押すと選択編集になります</li>
+          <li><b>頂点の移動</b>：線や地形を選択し、頂点（○）の近くをドラッグして移動</li>
+          <li><b>バス・地下鉄・ナンバリング</b>：鉄道・駅・記号ツールにプリセットと設定を追加済み</li>
+          <li><b>町名エリア</b>：地形ツール内の「町名・丁目エリア」で区画名を表示できます</li>
         </ul>
       </div>`;
     return;
   }
-  if (['terrain', 'river'].includes(state.tool) && !state.isAdmin) {
+  if (state.tool === 'river' && !state.isAdmin) {
     panel.innerHTML = `<div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1.5"><div class="font-bold">管理者専用ツールです</div><p class="text-[11px]">右上の鍵アイコンからログインしてください（初期値: <code class="font-mono">admin</code>）。</p></div>`;
     return;
   }
@@ -999,66 +957,85 @@ function renderRightPanel() {
 function renderDraftEditorHTML(tool) {
   const d = state.draft[tool];
   if (tool === 'rail') return `
-    <div class="font-bold text-slate-800">鉄道を引く</div>
+    <div class="font-bold text-slate-800">鉄道・地下鉄・バス路線</div>
     <div class="grid grid-cols-2 gap-1.5">
-      <button class="rail-preset py-1 rounded border bg-slate-50 font-semibold" data-p="jnr">国鉄本線</button>
-      <button class="rail-preset py-1 rounded border bg-slate-50 font-semibold" data-p="shinkansen">新幹線</button>
-      <button class="rail-preset py-1 rounded border bg-slate-50 font-semibold" data-p="private">私鉄（赤）</button>
-      <button class="rail-preset py-1 rounded border bg-slate-50 font-semibold" data-p="subway">地下鉄（青）</button>
+      <button class="rail-preset py-1 rounded border bg-slate-50 font-semibold" data-p="jnr">JR・国鉄</button>
+      <button class="rail-preset py-1 rounded border bg-sky-50 text-sky-900 font-semibold" data-p="shinkansen">新幹線</button>
+      <button class="rail-preset py-1 rounded border bg-rose-50 text-rose-900 font-semibold" data-p="private">私鉄</button>
+      <button class="rail-preset py-1 rounded border bg-indigo-50 text-indigo-900 font-semibold" data-p="subway">地下鉄（破線）</button>
+      <button class="rail-preset col-span-2 py-1 rounded border bg-pink-50 text-pink-800 font-semibold" data-p="bus">バス路線（ピンク破線）</button>
     </div>
     <label class="block"><span class="text-slate-500">路線名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '路線カラー', d.color)}
     <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="2" max="12" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
-    <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_jnr" type="checkbox" ${d.jnr?'checked':''} class="accent-indigo-600"/><span>国鉄線（白黒模様）</span></label>
-    <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_double" type="checkbox" ${d.doubleLine?'checked':''} class="accent-indigo-600"/><span>二重線</span></label>
-    <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
+    <label class="block"><span class="text-slate-500">線種・破線パターン</span>
+      <select id="d_dash" class="w-full mt-0.5 px-2 py-1 border rounded-lg bg-white text-[11px]">
+        <option value="" ${!d.dash?'selected':''}>実線</option>
+        <option value="10 6" ${d.dash==='10 6'?'selected':''}>標準破線（地下鉄）</option>
+        <option value="5 5" ${d.dash==='5 5'?'selected':''}>細かい破線（バス路線）</option>
+        <option value="16 8" ${d.dash==='16 8'?'selected':''}>長い破線</option>
+      </select>
+    </label>
+    ${renderLodSelect('d_lod', d.lod)}
+    <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="d_jnr" type="checkbox" ${d.jnr?'checked':''} class="accent-indigo-600"/><span>JR白黒模様</span></label>
+    <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="d_double" type="checkbox" ${d.doubleLine?'checked':''} class="accent-indigo-600"/><span>二重線</span></label>
+    <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
 
   if (tool === 'station') return `
-    <div class="font-bold text-slate-800">駅を配置</div>
+    <div class="font-bold text-slate-800">駅・ナンバリングを配置</div>
     <label class="block"><span class="text-slate-500">駅名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
+    <div class="grid grid-cols-2 gap-1.5">
+      <label class="block"><span class="text-slate-500">ナンバリング</span><input id="d_code" value="${esc(d.code||'')}" placeholder="例: JC01" class="w-full mt-0.5 px-2 py-1 border rounded-lg font-mono text-[11px]"/></label>
+      <label class="block"><span class="text-slate-500">バッジ枠</span>
+        <select id="d_bshape" class="w-full mt-0.5 px-2 py-1 border rounded-lg bg-white text-[11px]">
+          <option value="none" ${d.badgeShape==='none'?'selected':''}>なし</option>
+          <option value="square" ${d.badgeShape==='square'?'selected':''}>四角枠</option>
+          <option value="circle" ${d.badgeShape==='circle'?'selected':''}>丸枠</option>
+        </select>
+      </label>
+    </div>
+    ${d.badgeShape!=='none' ? renderColorControl('d_bcolor', 'バッジ枠色', d.badgeColor||'#0284c7') : ''}
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('d_fontId', d.fontId)}</label>
     <label class="block"><span class="text-slate-500">大きさ (<span id="d_st_fs_v">${d.fontSize||11}</span>px)</span><input id="d_st_fs" type="range" min="7" max="36" value="${d.fontSize||11}" class="w-full mt-1 accent-indigo-600"/></label>
     <div class="grid grid-cols-3 gap-1">${['box','circle','square'].map(s => `<button class="st-style py-1.5 rounded border ${d.style===s?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-s="${s}">${{box:'長方形枠',circle:'●＋文字',square:'□＋文字'}[s]}</button>`).join('')}</div>
     <div class="grid grid-cols-2 gap-1.5">
-      <button id="d_st_horiz" class="py-1.5 rounded border font-semibold ${!d.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">横書き</button>
-      <button id="d_st_vert" class="py-1.5 rounded border font-semibold ${d.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">縦書き</button>
+      <button id="d_st_horiz" class="py-1 rounded border font-semibold ${!d.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">横書き</button>
+      <button id="d_st_vert" class="py-1 rounded border font-semibold ${d.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">縦書き</button>
     </div>
-    <div>
-      <div class="flex justify-between text-slate-500"><span>角度</span><span><span id="d_st_rot_v">${d.rotate||0}</span>°</span></div>
-      <input id="d_st_rot" type="range" min="-90" max="90" value="${d.rotate||0}" class="w-full mt-1 accent-indigo-600"/>
-      <div class="grid grid-cols-3 gap-1 mt-1">
-        <button class="d-st-rot-q py-1 rounded border bg-slate-50 text-[10px]" data-r="-45">-45°</button>
-        <button class="d-st-rot-q py-1 rounded border bg-slate-50 text-[10px]" data-r="0">0°</button>
-        <button class="d-st-rot-q py-1 rounded border bg-slate-50 text-[10px]" data-r="45">+45°</button>
-      </div>
-    </div>
+    <label class="block"><span class="text-slate-500">角度 (<span id="d_st_rot_v">${d.rotate||0}</span>°)</span><input id="d_st_rot" type="range" min="-90" max="90" value="${d.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
     <div class="grid grid-cols-4 gap-1">${['right','left','top','bottom'].map(p => `<button class="st-pos py-1 rounded border ${d.labelPos===p?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-p="${p}">${{right:'右',left:'左',top:'上',bottom:'下'}[p]}</button>`).join('')}</div>
-    ${renderColorControl('d_color', '色', d.color)}
-    <label class="flex items-center gap-1.5"><input id="d_major" type="checkbox" ${d.major?'checked':''} class="accent-indigo-600"/><span>主要駅（ズームアウト時も表示）</span></label>`;
+    ${renderColorControl('d_color', '駅色', d.color)}
+    ${renderLodSelect('d_lod', d.lod)}
+    <label class="flex items-center gap-1.5"><input id="d_major" type="checkbox" ${d.major?'checked':''} class="accent-indigo-600"/><span>主要駅</span></label>`;
 
   if (tool === 'road') return `
-    <div class="font-bold text-slate-800">道路を引く</div>
+    <div class="font-bold text-slate-800">道路を引く（まっぷる配色）</div>
     <div class="grid grid-cols-2 gap-1.5">
       <button class="road-preset py-1 rounded border bg-emerald-50 text-emerald-900 font-semibold" data-p="expressway">高速道路</button>
       <button class="road-preset py-1 rounded border bg-rose-50 text-rose-900 font-semibold" data-p="national">国道</button>
-      <button class="road-preset py-1 rounded border bg-amber-50 text-amber-900 font-semibold" data-p="pref">県道</button>
+      <button class="road-preset py-1 rounded border bg-amber-50 text-amber-900 font-semibold" data-p="pref">主要地方道</button>
       <button class="road-preset py-1 rounded border bg-slate-50 font-semibold" data-p="local">一般道</button>
     </div>
     <label class="block"><span class="text-slate-500">道路名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '中身の色', d.color)}
     ${renderColorControl('d_border', '縁の色', d.borderColor)}
     <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="2" max="14" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
+    ${renderLodSelect('d_lod', d.lod)}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
 
   if (tool === 'symbol') return `
-    <div class="font-bold text-slate-800">地図記号・ピンを配置</div>
+    <div class="font-bold text-slate-800">地図記号・バス停・出入口</div>
     ${renderSymbolPicker(d.symbolId, 'draft-sym-btn')}
-    <label class="block"><span class="text-slate-500">施設名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
+    <label class="block"><span class="text-slate-500">施設名・停留所名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('d_fontId', d.fontId)}</label>
     <div class="grid grid-cols-4 gap-1">${['right','left','top','bottom'].map(p => `<button class="sym-pos py-1 rounded border ${d.labelPos===p?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-p="${p}">${{right:'右',left:'左',top:'上',bottom:'下'}[p]}</button>`).join('')}</div>
     ${renderColorControl('d_color', '色', d.color)}
-    <label class="block"><span class="text-slate-500">記号サイズ (<span id="d_size_v">${Math.round(d.size*100)}</span>%)</span><input id="d_size" type="range" min="0.6" max="2.5" step="0.1" value="${d.size}" class="w-full mt-1 accent-indigo-600"/></label>
-    <label class="block"><span class="text-slate-500">文字サイズ (<span id="d_fs_v">${d.fontSize}</span>px)</span><input id="d_fontSize" type="range" min="8" max="36" value="${d.fontSize}" class="w-full mt-1 accent-indigo-600"/></label>`;
+    <div class="grid grid-cols-2 gap-2">
+      <label class="block"><span class="text-slate-500">記号サイズ (<span id="d_size_v">${Math.round(d.size*100)}</span>%)</span><input id="d_size" type="range" min="0.6" max="2.5" step="0.1" value="${d.size}" class="w-full mt-1 accent-indigo-600"/></label>
+      <label class="block"><span class="text-slate-500">向き (<span id="d_rot_v">${d.rotate||0}</span>°)</span><input id="d_rotate" type="range" min="-180" max="180" value="${d.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
+    </div>
+    <label class="block"><span class="text-slate-500">文字サイズ (<span id="d_fs_v">${d.fontSize}</span>px)</span><input id="d_fontSize" type="range" min="8" max="36" value="${d.fontSize}" class="w-full mt-1 accent-indigo-600"/></label>
+    ${renderLodSelect('d_lod', d.lod)}`;
 
   if (tool === 'text') return `
     <div class="font-bold text-slate-800">文字を配置</div>
@@ -1074,7 +1051,8 @@ function renderDraftEditorHTML(tool) {
     <div class="grid grid-cols-2 gap-2">
       <label class="block"><span class="text-slate-500">字間 (<span id="d_sp_v">${d.spacing}</span>px)</span><input id="d_spacing" type="range" min="0" max="20" value="${d.spacing}" class="w-full mt-1 accent-indigo-600"/></label>
       <label class="block"><span class="text-slate-500">角度 (<span id="d_rot_v">${d.rotate}</span>°)</span><input id="d_rotate" type="range" min="-90" max="90" value="${d.rotate}" class="w-full mt-1 accent-indigo-600"/></label>
-    </div>`;
+    </div>
+    ${renderLodSelect('d_lod', d.lod)}`;
 
   if (tool === 'boundary') return `
     <div class="font-bold text-slate-800">境界線・自由線を引く</div>
@@ -1085,12 +1063,16 @@ function renderDraftEditorHTML(tool) {
       <option value="" ${d.dash===''?'selected':''}>実線</option><option value="8 5" ${d.dash==='8 5'?'selected':''}>破線</option>
       <option value="8 4 2 4" ${d.dash==='8 4 2 4'?'selected':''}>一点鎖線</option><option value="12 4 2 4 2 4" ${d.dash==='12 4 2 4 2 4'?'selected':''}>二点鎖線</option>
     </select>
+    ${renderLodSelect('d_lod', d.lod)}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_double" type="checkbox" ${d.doubleLine?'checked':''} class="accent-indigo-600"/><span>二重線</span></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
 
   if (tool === 'terrain') return `
-    <div class="font-bold text-indigo-800">【管理者】地形ポリゴンを描く</div>
-    <div class="space-y-1">${Object.entries(TERRAIN_TYPES).map(([k, v]) => `<button class="ter-type w-full flex items-center gap-2 p-2 rounded-lg border ${d.terrainType===k?'border-indigo-600 bg-indigo-50 font-bold':'border-slate-200 bg-white'}" data-t="${k}"><span class="w-4 h-4 rounded border" style="background:${v.color};border-color:${v.stroke}"></span><span>${v.name}</span></button>`).join('')}</div>
+    <div class="font-bold text-indigo-800">地形ポリゴン・町名エリア</div>
+    <div class="space-y-1">${Object.entries(TERRAIN_TYPES).map(([k, v]) => `<button class="ter-type w-full flex items-center gap-2 p-1.5 rounded-lg border ${d.terrainType===k?'border-indigo-600 bg-indigo-50 font-bold':'border-slate-200 bg-white'}" data-t="${k}"><span class="w-4 h-4 rounded border" style="background:${v.color};border-color:${v.stroke}"></span><span>${v.name}</span></button>`).join('')}</div>
+    <label class="block"><span class="text-slate-500">エリア名・町名（任意）</span><input id="d_name" value="${esc(d.name||'')}" placeholder="例: 中央一丁目" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
+    ${renderLodSelect('d_lod', d.lod)}
+    <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線（ベジェ）</span></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_merge" type="checkbox" ${d.autoMerge?'checked':''} class="accent-indigo-600"/><span>重なる同種地形を自動合体</span></label>`;
 
   if (tool === 'river') return `
@@ -1098,38 +1080,54 @@ function renderDraftEditorHTML(tool) {
     <label class="block"><span class="text-slate-500">河川名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '川の色', d.color)}
     <label class="block"><span class="text-slate-500">川幅 (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="2" max="24" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
+    ${renderLodSelect('d_lod', d.lod)}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
   return '';
 }
 
 function bindDraftEditorEvents(tool) {
   const d = state.draft[tool], byId = id => document.getElementById(id);
+  if (byId('d_lod')) byId('d_lod').onchange = e => d.lod = e.target.value;
   if (tool === 'rail') {
     document.querySelectorAll('.rail-preset').forEach(b => b.onclick = () => {
-      const m = { jnr:{color:'#1e293b',width:5,jnr:true,doubleLine:false}, shinkansen:{color:'#0284c7',width:7,jnr:true,doubleLine:false}, private:{color:'#dc2626',width:4,jnr:false,doubleLine:false}, subway:{color:'#2563eb',width:4,jnr:false,doubleLine:true} };
+      const m = {
+        jnr:{color:'#1e293b',width:5,jnr:true,doubleLine:false,dash:'',lod:'wide'},
+        shinkansen:{color:'#0284c7',width:7,jnr:true,doubleLine:false,dash:'',lod:'wide'},
+        private:{color:'#dc2626',width:4,jnr:false,doubleLine:false,dash:'',lod:'wide'},
+        subway:{color:'#2563eb',width:4,jnr:false,doubleLine:false,dash:'10 6',lod:'mid'},
+        bus:{color:'#ec4899',width:3,jnr:false,doubleLine:false,dash:'5 5',lod:'detail'}
+      };
       Object.assign(d, m[b.dataset.p]); renderRightPanel();
     });
     byId('d_name').oninput = e => d.name = e.target.value;
     bindColorControl('d_color', c => d.color = c);
     byId('d_width').oninput = e => { d.width = +e.target.value; byId('d_width_v').textContent = d.width; };
+    byId('d_dash').onchange = e => d.dash = e.target.value;
     byId('d_jnr').onchange = e => d.jnr = e.target.checked;
     byId('d_double').onchange = e => d.doubleLine = e.target.checked;
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   } else if (tool === 'station') {
     byId('d_name').oninput = e => d.name = e.target.value;
+    byId('d_code').oninput = e => d.code = e.target.value;
+    byId('d_bshape').onchange = e => { d.badgeShape = e.target.value; renderRightPanel(); };
+    if (byId('d_bcolor')) bindColorControl('d_bcolor', c => d.badgeColor = c);
     byId('d_fontId').onchange = e => d.fontId = e.target.value;
     byId('d_st_fs').oninput = e => { d.fontSize = +e.target.value; byId('d_st_fs_v').textContent = d.fontSize; };
     document.querySelectorAll('.st-style').forEach(b => b.onclick = () => { d.style = b.dataset.s; renderRightPanel(); });
     byId('d_st_horiz').onclick = () => { d.vertical = false; renderRightPanel(); };
     byId('d_st_vert').onclick = () => { d.vertical = true; renderRightPanel(); };
     byId('d_st_rot').oninput = e => { d.rotate = +e.target.value; byId('d_st_rot_v').textContent = d.rotate; };
-    document.querySelectorAll('.d-st-rot-q').forEach(b => b.onclick = () => { d.rotate = +b.dataset.r; renderRightPanel(); });
     document.querySelectorAll('.st-pos').forEach(b => b.onclick = () => { d.labelPos = b.dataset.p; renderRightPanel(); });
     bindColorControl('d_color', c => d.color = c);
     byId('d_major').onchange = e => d.major = e.target.checked;
   } else if (tool === 'road') {
     document.querySelectorAll('.road-preset').forEach(b => b.onclick = () => {
-      const m = { expressway:{roadType:'expressway',color:'#16a34a',borderColor:'#14532d',width:7}, national:{roadType:'national',color:'#ef4444',borderColor:'#991b1b',width:5.5}, pref:{roadType:'pref',color:'#facc15',borderColor:'#a16207',width:4.5}, local:{roadType:'local',color:'#ffffff',borderColor:'#64748b',width:3.5} };
+      const m = {
+        expressway:{roadType:'expressway',color:'#2da46e',borderColor:'#166534',width:7,lod:'wide'},
+        national:{roadType:'national',color:'#e86a58',borderColor:'#b93829',width:5.5,lod:'wide'},
+        pref:{roadType:'pref',color:'#f7d154',borderColor:'#c2911b',width:4.5,lod:'mid'},
+        local:{roadType:'local',color:'#ffffff',borderColor:'#94a3b8',width:3.5,lod:'detail'}
+      };
       Object.assign(d, m[b.dataset.p]); renderRightPanel();
     });
     byId('d_name').oninput = e => d.name = e.target.value;
@@ -1139,12 +1137,18 @@ function bindDraftEditorEvents(tool) {
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   } else if (tool === 'symbol') {
     document.querySelectorAll('.sym-cat-btn').forEach(b => b.onclick = () => { state.symbolCat = b.dataset.cat; renderRightPanel(); });
-    document.querySelectorAll('.draft-sym-btn').forEach(b => b.onclick = () => { d.symbolId = b.dataset.symId; renderRightPanel(); });
+    document.querySelectorAll('.draft-sym-btn').forEach(b => b.onclick = () => {
+      d.symbolId = b.dataset.symId;
+      if (d.symbolId === 'bus_stop') d.color = '#ec4899';
+      if (d.symbolId === 'express_ic') d.color = '#16a34a';
+      renderRightPanel();
+    });
     byId('d_name').oninput = e => d.name = e.target.value;
     byId('d_fontId').onchange = e => d.fontId = e.target.value;
     document.querySelectorAll('.sym-pos').forEach(b => b.onclick = () => { d.labelPos = b.dataset.p; renderRightPanel(); });
     bindColorControl('d_color', c => d.color = c);
     byId('d_size').oninput = e => { d.size = +e.target.value; byId('d_size_v').textContent = Math.round(d.size * 100); };
+    byId('d_rotate').oninput = e => { d.rotate = +e.target.value; byId('d_rot_v').textContent = d.rotate; };
     byId('d_fontSize').oninput = e => { d.fontSize = +e.target.value; byId('d_fs_v').textContent = d.fontSize; };
   } else if (tool === 'text') {
     byId('d_text').oninput = e => d.text = e.target.value;
@@ -1165,6 +1169,8 @@ function bindDraftEditorEvents(tool) {
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   } else if (tool === 'terrain') {
     document.querySelectorAll('.ter-type').forEach(b => b.onclick = () => { d.terrainType = b.dataset.t; renderRightPanel(); });
+    byId('d_name').oninput = e => d.name = e.target.value;
+    byId('d_curved').onchange = e => d.curved = e.target.checked;
     byId('d_merge').onchange = e => d.autoMerge = e.target.checked;
   } else if (tool === 'river') {
     byId('d_name').oninput = e => d.name = e.target.value;
@@ -1180,44 +1186,62 @@ function renderSelectedEditorHTML(it) {
     <label class="block"><span class="text-slate-500">路線名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '路線カラー', it.color||'#1e293b')}
     <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||5}</span>px)</span><input id="s_width" type="range" min="2" max="12" value="${it.width||5}" class="w-full mt-1 accent-indigo-600"/></label>
-    <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_jnr" type="checkbox" ${it.jnr?'checked':''} class="accent-indigo-600"/><span>国鉄線</span></label>
-    <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_double" type="checkbox" ${it.doubleLine?'checked':''} class="accent-indigo-600"/><span>二重線</span></label>
-    <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
+    <label class="block"><span class="text-slate-500">線種・破線パターン</span>
+      <select id="s_dash" class="w-full mt-0.5 px-2 py-1 border rounded-lg bg-white text-[11px]">
+        <option value="" ${!it.dash?'selected':''}>実線</option>
+        <option value="10 6" ${it.dash==='10 6'?'selected':''}>標準破線（地下鉄）</option>
+        <option value="5 5" ${it.dash==='5 5'?'selected':''}>細かい破線（バス路線）</option>
+        <option value="16 8" ${it.dash==='16 8'?'selected':''}>長い破線</option>
+      </select>
+    </label>
+    ${renderLodSelect('s_lod', it.lod||'wide')}
+    <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="s_jnr" type="checkbox" ${it.jnr?'checked':''} class="accent-indigo-600"/><span>JR白黒模様</span></label>
+    <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="s_double" type="checkbox" ${it.doubleLine?'checked':''} class="accent-indigo-600"/><span>二重線</span></label>
+    <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
   else if (it.type === 'station') body = `
     <label class="block"><span class="text-slate-500">駅名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
+    <div class="grid grid-cols-2 gap-1.5">
+      <label class="block"><span class="text-slate-500">ナンバリング</span><input id="s_code" value="${esc(it.code||'')}" placeholder="例: JC01" class="w-full mt-0.5 px-2 py-1 border rounded-lg font-mono text-[11px]"/></label>
+      <label class="block"><span class="text-slate-500">バッジ枠</span>
+        <select id="s_bshape" class="w-full mt-0.5 px-2 py-1 border rounded-lg bg-white text-[11px]">
+          <option value="none" ${(it.badgeShape||'none')==='none'?'selected':''}>なし</option>
+          <option value="square" ${it.badgeShape==='square'?'selected':''}>四角枠</option>
+          <option value="circle" ${it.badgeShape==='circle'?'selected':''}>丸枠</option>
+        </select>
+      </label>
+    </div>
+    ${(it.badgeShape&&it.badgeShape!=='none') ? renderColorControl('s_bcolor', 'バッジ枠色', it.badgeColor||'#0284c7') : ''}
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('s_fontId', it.fontId)}</label>
     <label class="block"><span class="text-slate-500">大きさ (<span id="s_st_fs_v">${it.fontSize||11}</span>px)</span><input id="s_st_fs" type="range" min="7" max="36" value="${it.fontSize||11}" class="w-full mt-1 accent-indigo-600"/></label>
     <div class="grid grid-cols-3 gap-1">${['box','circle','square'].map(s => `<button class="s-st-style py-1.5 rounded border ${it.style===s?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-s="${s}">${{box:'長方形枠',circle:'●＋文字',square:'□＋文字'}[s]}</button>`).join('')}</div>
     <div class="grid grid-cols-2 gap-1.5">
-      <button id="s_st_horiz" class="py-1.5 rounded border font-semibold ${!it.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">横書き</button>
-      <button id="s_st_vert" class="py-1.5 rounded border font-semibold ${it.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">縦書き</button>
+      <button id="s_st_horiz" class="py-1 rounded border font-semibold ${!it.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">横書き</button>
+      <button id="s_st_vert" class="py-1 rounded border font-semibold ${it.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">縦書き</button>
     </div>
-    <div>
-      <div class="flex justify-between text-slate-500"><span>角度</span><span><span id="s_st_rot_v">${it.rotate||0}</span>°</span></div>
-      <input id="s_st_rot" type="range" min="-90" max="90" value="${it.rotate||0}" class="w-full mt-1 accent-indigo-600"/>
-      <div class="grid grid-cols-3 gap-1 mt-1">
-        <button class="s-st-rot-q py-1 rounded border bg-slate-50 text-[10px]" data-r="-45">-45°</button>
-        <button class="s-st-rot-q py-1 rounded border bg-slate-50 text-[10px]" data-r="0">0°</button>
-        <button class="s-st-rot-q py-1 rounded border bg-slate-50 text-[10px]" data-r="45">+45°</button>
-      </div>
-    </div>
+    <label class="block"><span class="text-slate-500">角度 (<span id="s_st_rot_v">${it.rotate||0}</span>°)</span><input id="s_st_rot" type="range" min="-90" max="90" value="${it.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
     <div class="grid grid-cols-4 gap-1">${['right','left','top','bottom'].map(p => `<button class="s-st-pos py-1 rounded border ${(it.labelPos||'right')===p?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-p="${p}">${{right:'右',left:'左',top:'上',bottom:'下'}[p]}</button>`).join('')}</div>
     ${renderColorControl('s_color', '色', it.color||'#1e293b')}
+    ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-1.5"><input id="s_major" type="checkbox" ${it.major?'checked':''} class="accent-indigo-600"/><span>主要駅</span></label>`;
   else if (it.type === 'road') body = `
     <label class="block"><span class="text-slate-500">道路名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '中身の色', it.color||'#f59e0b')}
     ${renderColorControl('s_border', '縁の色', it.borderColor||'#334155')}
     <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||6}</span>px)</span><input id="s_width" type="range" min="2" max="14" value="${it.width||6}" class="w-full mt-1 accent-indigo-600"/></label>
+    ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
   else if (it.type === 'symbol') body = `
     ${renderSymbolPicker(it.symbolId, 'sel-sym-btn')}
-    <label class="block"><span class="text-slate-500">施設名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
+    <label class="block"><span class="text-slate-500">施設名・停留所名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('s_fontId', it.fontId)}</label>
     <div class="grid grid-cols-4 gap-1">${['right','left','top','bottom'].map(p => `<button class="s-sym-pos py-1 rounded border ${(it.labelPos||'right')===p?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-p="${p}">${{right:'右',left:'左',top:'上',bottom:'下'}[p]}</button>`).join('')}</div>
     ${renderColorControl('s_color', '色', it.color||'#1e293b')}
-    <label class="block"><span class="text-slate-500">記号サイズ (<span id="s_size_v">${Math.round((it.size||1)*100)}</span>%)</span><input id="s_size" type="range" min="0.6" max="2.5" step="0.1" value="${it.size||1}" class="w-full mt-1 accent-indigo-600"/></label>
-    <label class="block"><span class="text-slate-500">文字サイズ (<span id="s_fs_v">${it.fontSize||12}</span>px)</span><input id="s_fontSize" type="range" min="8" max="36" value="${it.fontSize||12}" class="w-full mt-1 accent-indigo-600"/></label>`;
+    <div class="grid grid-cols-2 gap-2">
+      <label class="block"><span class="text-slate-500">記号サイズ (<span id="s_size_v">${Math.round((it.size||1)*100)}</span>%)</span><input id="s_size" type="range" min="0.6" max="2.5" step="0.1" value="${it.size||1}" class="w-full mt-1 accent-indigo-600"/></label>
+      <label class="block"><span class="text-slate-500">向き (<span id="s_rot_v">${it.rotate||0}</span>°)</span><input id="s_rotate" type="range" min="-180" max="180" value="${it.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
+    </div>
+    <label class="block"><span class="text-slate-500">文字サイズ (<span id="s_fs_v">${it.fontSize||12}</span>px)</span><input id="s_fontSize" type="range" min="8" max="36" value="${it.fontSize||12}" class="w-full mt-1 accent-indigo-600"/></label>
+    ${renderLodSelect('s_lod', it.lod||'mid')}`;
   else if (it.type === 'text') body = `
     <label class="block"><span class="text-slate-500">文字内容</span><input id="s_text" value="${esc(it.text)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('s_fontId', it.fontId)}</label>
@@ -1231,24 +1255,30 @@ function renderSelectedEditorHTML(it) {
     <div class="grid grid-cols-2 gap-2">
       <label class="block"><span class="text-slate-500">字間 (<span id="s_sp_v">${it.spacing||0}</span>px)</span><input id="s_spacing" type="range" min="0" max="20" value="${it.spacing||0}" class="w-full mt-1 accent-indigo-600"/></label>
       <label class="block"><span class="text-slate-500">角度 (<span id="s_rot_v">${it.rotate||0}</span>°)</span><input id="s_rotate" type="range" min="-90" max="90" value="${it.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
-    </div>`;
+    </div>
+    ${renderLodSelect('s_lod', it.lod||'wide')}`;
   else if (it.type === 'boundary') body = `
     <label class="block"><span class="text-slate-500">名称</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
-    ${renderColorControl('s_color', '線の色', it.color||'#64748b')}
+    ${renderColorControl('s_color', '線の色', it.color||'#94a3b8')}
     <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||2.5}</span>)</span><input id="s_width" type="range" min="1" max="10" step="0.5" value="${it.width||2.5}" class="w-full mt-1 accent-indigo-600"/></label>
     <select id="s_dash" class="w-full px-2 py-1.5 border rounded-lg bg-white">
       <option value="" ${(it.dash||'')===''?'selected':''}>実線</option><option value="8 5" ${it.dash==='8 5'?'selected':''}>破線</option>
       <option value="8 4 2 4" ${it.dash==='8 4 2 4'?'selected':''}>一点鎖線</option><option value="12 4 2 4 2 4" ${it.dash==='12 4 2 4 2 4'?'selected':''}>二点鎖線</option>
     </select>
+    ${renderLodSelect('s_lod', it.lod||'mid')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_double" type="checkbox" ${it.doubleLine?'checked':''} class="accent-indigo-600"/><span>二重線</span></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
   else if (it.type === 'terrain') body = `
     <div class="space-y-1">${Object.entries(TERRAIN_TYPES).map(([k, v]) => `<button class="s-ter-type w-full flex items-center gap-2 p-1.5 rounded-lg border ${it.terrainType===k?'border-indigo-600 bg-indigo-50 font-bold':'border-slate-200 bg-white'}" data-t="${k}"><span class="w-4 h-4 rounded border" style="background:${v.color};border-color:${v.stroke}"></span><span>${v.name}</span></button>`).join('')}</div>
+    <label class="block"><span class="text-slate-500">エリア名・町名</span><input id="s_name" value="${esc(it.name||'')}" placeholder="例: 中央一丁目" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
+    ${renderLodSelect('s_lod', it.lod||'wide')}
+    <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線（ベジェ）</span></label>
     <button id="s_merge_btn" class="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">重なる同種地形を合体</button>`;
   else if (it.type === 'river') body = `
     <label class="block"><span class="text-slate-500">河川名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
-    ${renderColorControl('s_color', '川の色', it.color||'#38bdf8')}
+    ${renderColorControl('s_color', '川の色', it.color||'#7cc7ed')}
     <label class="block"><span class="text-slate-500">川幅 (<span id="s_width_v">${it.width||6}</span>)</span><input id="s_width" type="range" min="2" max="24" value="${it.width||6}" class="w-full mt-1 accent-indigo-600"/></label>
+    ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
 
   return `
@@ -1267,23 +1297,27 @@ function bindSelectedEditorEvents(it) {
   const byId = id => document.getElementById(id);
   byId('deselectBtn').onclick = () => { state.selectedId = null; state.selectedVertexIdx = null; state.pointMoveUnlocked = false; updateSelectionBars(); renderAll(); renderRightPanel(); };
   byId('deleteSelectedBtn').onclick = () => deleteItem(it.id);
+  if (byId('s_lod')) byId('s_lod').onchange = e => patch({ lod: e.target.value });
 
   if (it.type === 'rail') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
     byId('s_width').oninput = e => { const v = +e.target.value; byId('s_width_v').textContent = v; patch({ width: v }); };
+    byId('s_dash').onchange = e => patch({ dash: e.target.value });
     byId('s_jnr').onchange = e => patch({ jnr: e.target.checked });
     byId('s_double').onchange = e => patch({ doubleLine: e.target.checked });
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
   } else if (it.type === 'station') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
+    byId('s_code').oninput = e => patch({ code: e.target.value });
+    byId('s_bshape').onchange = e => { patch({ badgeShape: e.target.value }); renderRightPanel(); };
+    if (byId('s_bcolor')) bindColorControl('s_bcolor', c => patch({ badgeColor: c }));
     byId('s_fontId').onchange = e => patch({ fontId: e.target.value });
     byId('s_st_fs').oninput = e => { const v = +e.target.value; byId('s_st_fs_v').textContent = v; patch({ fontSize: v }); };
     document.querySelectorAll('.s-st-style').forEach(b => b.onclick = () => { patch({ style: b.dataset.s }); renderRightPanel(); });
     byId('s_st_horiz').onclick = () => { patch({ vertical: false }); renderRightPanel(); };
     byId('s_st_vert').onclick = () => { patch({ vertical: true }); renderRightPanel(); };
     byId('s_st_rot').oninput = e => { const v = +e.target.value; byId('s_st_rot_v').textContent = v; patch({ rotate: v }); };
-    document.querySelectorAll('.s-st-rot-q').forEach(b => b.onclick = () => { patch({ rotate: +b.dataset.r }); renderRightPanel(); });
     document.querySelectorAll('.s-st-pos').forEach(b => b.onclick = () => { patch({ labelPos: b.dataset.p }); renderRightPanel(); });
     bindColorControl('s_color', c => patch({ color: c }));
     byId('s_major').onchange = e => patch({ major: e.target.checked });
@@ -1301,6 +1335,7 @@ function bindSelectedEditorEvents(it) {
     document.querySelectorAll('.s-sym-pos').forEach(b => b.onclick = () => { patch({ labelPos: b.dataset.p }); renderRightPanel(); });
     bindColorControl('s_color', c => patch({ color: c }));
     byId('s_size').oninput = e => { const v = +e.target.value; byId('s_size_v').textContent = Math.round(v * 100); patch({ size: v }); };
+    byId('s_rotate').oninput = e => { const v = +e.target.value; byId('s_rot_v').textContent = v; patch({ rotate: v }); };
     byId('s_fontSize').oninput = e => { const v = +e.target.value; byId('s_fs_v').textContent = v; patch({ fontSize: v }); };
   } else if (it.type === 'text') {
     byId('s_text').oninput = e => patch({ text: e.target.value });
@@ -1321,6 +1356,8 @@ function bindSelectedEditorEvents(it) {
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
   } else if (it.type === 'terrain') {
     document.querySelectorAll('.s-ter-type').forEach(b => b.onclick = () => { patch({ terrainType: b.dataset.t }); renderRightPanel(); });
+    byId('s_name').oninput = e => patch({ name: e.target.value });
+    byId('s_curved').onchange = e => patch({ curved: e.target.checked });
     byId('s_merge_btn').onclick = () => mergeOverlappingTerrains(state.items[it.id]);
   } else if (it.type === 'river') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
@@ -1347,7 +1384,7 @@ function finishDrawing() {
   if (tool === 'terrain') item.rings = [item.points];
   state.drawingPoints = []; state.showHoverPreview = false; updateDrawingBanner();
   saveItem(item);
-  if (tool === 'terrain' && d.autoMerge) mergeOverlappingTerrains(item);
+  if (tool === 'terrain' && d.autoMerge && d.terrainType !== 'district') mergeOverlappingTerrains(item);
   showToast('配置しました');
 }
 
@@ -1380,26 +1417,16 @@ function setTool(tool) {
 }
 
 function startLineShiftDrag(it, world) {
-  draggingItem = {
-    id: it.id, kind: 'points', startX: world.x, startY: world.y,
-    origPoints: JSON.parse(JSON.stringify(it.points)),
-    origRings: it.rings ? JSON.parse(JSON.stringify(it.rings)) : null,
-    moved: false
-  };
+  draggingItem = { id: it.id, kind: 'points', startX: world.x, startY: world.y, origPoints: JSON.parse(JSON.stringify(it.points)), origRings: it.rings ? JSON.parse(JSON.stringify(it.rings)) : null, moved: false };
 }
 
 function autoSelectItem(id) {
-  const it = state.items[id];
-  if (!it) return false;
-  if (['terrain', 'river'].includes(it.type) && !state.isAdmin) return false;
-  state.tool = 'select';
-  state.selectedId = id;
-  state.selectedVertexIdx = null;
-  state.vertexMode = 'move';
-  state.pointMoveUnlocked = false;
+  const it = state.items[id]; if (!it) return false;
+  if (it.type === 'river' && !state.isAdmin) return false;
+  if (it.type === 'terrain' && !state.isAdmin && it.terrainType !== 'district') return false;
+  state.tool = 'select'; state.selectedId = id; state.selectedVertexIdx = null; state.vertexMode = 'move'; state.pointMoveUnlocked = false;
   document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === 'select'));
-  containerEl.classList.remove('cursor-pan', 'cursor-draw');
-  containerEl.classList.add('cursor-select');
+  containerEl.classList.remove('cursor-pan', 'cursor-draw'); containerEl.classList.add('cursor-select');
   updateSelectionBars(); renderAll(); renderRightPanel();
   if (window.innerWidth < 768) openMobilePanel();
   return true;
@@ -1413,7 +1440,6 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
     else { state.eyedropperCallback = null; showToast('スポイトをキャンセルしました'); }
     return;
   }
-
   if (button === 1 || state.tool === 'pan' || spacePressed) {
     isPanning = true; containerEl.classList.add('cursor-panning');
     panStart = { x: clientX, y: clientY, panX: state.panX, panY: state.panY };
@@ -1429,54 +1455,33 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
 
   if (state.tool === 'select') {
     const sel = state.items[state.selectedId];
-
-    if (sel && Array.isArray(sel.points) && state.vertexMode === 'shift') {
-      startLineShiftDrag(sel, world);
-      return;
-    }
-
+    if (sel && Array.isArray(sel.points) && state.vertexMode === 'shift') { startLineShiftDrag(sel, world); return; }
     if (sel && ['station', 'symbol', 'text'].includes(sel.type) && state.pointMoveUnlocked) {
       draggingItem = { id: sel.id, kind: 'point', startX: world.x, startY: world.y, origX: sel.x, origY: sel.y, moved: false };
       return;
     }
-
     const bhEl = target?.closest?.('.bezier-handle');
-    if (bhEl) {
-      draggingHandle = { id: bhEl.dataset.itemId, index: +bhEl.dataset.vertexIndex, kind: bhEl.dataset.handleKind };
-      return;
-    }
+    if (bhEl) { draggingHandle = { id: bhEl.dataset.itemId, index: +bhEl.dataset.vertexIndex, kind: bhEl.dataset.handleKind }; return; }
 
     if (sel && Array.isArray(sel.points) && (state.vertexMode === 'add' || state.vertexMode === 'delete')) {
       let nearIdx = -1, nearDist = Infinity;
-      sel.points.forEach((p, i) => {
-        const d = Math.hypot(world.x - p.x, world.y - p.y);
-        if (d < nearDist) { nearDist = d; nearIdx = i; }
-      });
-      const nearVertexThreshold = 18 / state.zoom;
-      const np = findNearestOnItem(sel, world);
-
+      sel.points.forEach((p, i) => { const d = Math.hypot(world.x - p.x, world.y - p.y); if (d < nearDist) { nearDist = d; nearIdx = i; } });
+      const nearVertexThreshold = 18 / state.zoom, np = findNearestOnItem(sel, world);
       if (state.vertexMode === 'add') {
         if (nearDist < nearVertexThreshold && np) { openVertexChoiceModal(sel, nearIdx, np.segIdx, { x: np.x, y: np.y }); return; }
         if (np && np.dist < 30 / state.zoom) { addVertexAt(sel, np.segIdx, { x: np.x, y: np.y }); return; }
-      } else if (state.vertexMode === 'delete') {
-        if (nearDist < nearVertexThreshold) {
-          const crowded = sel.points.filter((p, i) => i !== nearIdx && Math.hypot(p.x - sel.points[nearIdx].x, p.y - sel.points[nearIdx].y) < 22 / state.zoom).length > 0;
-          if (crowded && np) openVertexChoiceModal(sel, nearIdx, np.segIdx, { x: np.x, y: np.y });
-          else removeVertex(sel.id, nearIdx);
-          return;
-        }
+      } else if (state.vertexMode === 'delete' && nearDist < nearVertexThreshold) {
+        const crowded = sel.points.filter((p, i) => i !== nearIdx && Math.hypot(p.x - sel.points[nearIdx].x, p.y - sel.points[nearIdx].y) < 22 / state.zoom).length > 0;
+        if (crowded && np) openVertexChoiceModal(sel, nearIdx, np.segIdx, { x: np.x, y: np.y }); else removeVertex(sel.id, nearIdx);
+        return;
       }
     }
 
-    if (sel && Array.isArray(sel.points) && state.vertexMode === 'move' && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin)) {
+    if (sel && Array.isArray(sel.points) && state.vertexMode === 'move' && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin || sel.terrainType === 'district')) {
       let nearIdx = -1, nearDist = Infinity;
-      sel.points.forEach((p, i) => {
-        const d = Math.hypot(world.x - p.x, world.y - p.y);
-        if (d < nearDist) { nearDist = d; nearIdx = i; }
-      });
+      sel.points.forEach((p, i) => { const d = Math.hypot(world.x - p.x, world.y - p.y); if (d < nearDist) { nearDist = d; nearIdx = i; } });
       if (nearDist < 28 / state.zoom) {
-        state.selectedVertexIdx = nearIdx;
-        draggingVertex = { id: sel.id, index: nearIdx };
+        state.selectedVertexIdx = nearIdx; draggingVertex = { id: sel.id, index: nearIdx };
         updateSelectionBars(); renderDraftLayer(); return;
       }
     }
@@ -1484,13 +1489,7 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
     const selEl = target?.closest?.('.selectable-item');
     if (selEl) {
       const id = selEl.dataset.id;
-      const wasAlreadySelected = (state.selectedId === id);
-      if (!wasAlreadySelected) {
-        state.selectedId = id;
-        state.selectedVertexIdx = null;
-        state.vertexMode = 'move';
-        state.pointMoveUnlocked = false;
-      }
+      if (state.selectedId !== id) { state.selectedId = id; state.selectedVertexIdx = null; state.vertexMode = 'move'; state.pointMoveUnlocked = false; }
       updateSelectionBars(); renderAll(); renderRightPanel();
       if (window.innerWidth < 768) openMobilePanel();
       return;
@@ -1500,18 +1499,15 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
     updateSelectionBars(); renderAll(); renderRightPanel(); return;
   }
 
-  if (['terrain', 'river'].includes(state.tool) && !state.isAdmin) { showToast('管理者ログインが必要です'); return; }
+  if (state.tool === 'river' && !state.isAdmin) { showToast('管理者ログインが必要です'); return; }
+  if (state.tool === 'terrain' && !state.isAdmin && state.draft.terrain.terrainType !== 'district') { showToast('地形編集には管理者ログインが必要です（町名エリアはそのまま作成可）'); return; }
 
   if (state.drawingPoints.length === 0) {
     const hitEl = target?.closest?.('.selectable-item');
     if (hitEl && autoSelectItem(hitEl.dataset.id)) return;
   }
 
-  if (['station', 'symbol', 'text'].includes(state.tool)) {
-    placePointToolItem(world);
-    return;
-  }
-
+  if (['station', 'symbol', 'text'].includes(state.tool)) { placePointToolItem(world); return; }
   if (['rail', 'road', 'boundary', 'river', 'terrain'].includes(state.tool)) {
     if (clickDetail >= 2 && state.drawingPoints.length > 0) return;
     placeDrawingVertex(world);
@@ -1519,11 +1515,7 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
 }
 
 function handlePointerMove(clientX, clientY, isMouse = true) {
-  if (isPanning) {
-    state.panX = panStart.panX + (clientX - panStart.x);
-    state.panY = panStart.panY + (clientY - panStart.y);
-    updateViewport(); return;
-  }
+  if (isPanning) { state.panX = panStart.panX + (clientX - panStart.x); state.panY = panStart.panY + (clientY - panStart.y); updateViewport(); return; }
   const world = clientToWorld(clientX, clientY);
   state.mouseWorld = world;
   document.getElementById('coordLabel').textContent = `X: ${Math.round(world.x)}, Y: ${Math.round(world.y)}`;
@@ -1537,18 +1529,17 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
   if (draggingHandle) {
     const it = state.items[draggingHandle.id];
     if (it?.points[draggingHandle.index]) {
-      const idx = draggingHandle.index, pt = it.points[idx];
+      const idx = draggingHandle.index, pt = it.points[idx], isPoly = it.type === 'terrain';
       const dx = round1(world.x - pt.x), dy = round1(world.y - pt.y);
-      const cur = getEffectiveHandles(it.points, idx, false);
-      if (!pt.hIn)  pt.hIn  = cur.hIn;
-      if (!pt.hOut) pt.hOut = cur.hOut;
+      const cur = getEffectiveHandles(it.points, idx, isPoly);
+      if (!pt.hIn) pt.hIn = cur.hIn; if (!pt.hOut) pt.hOut = cur.hOut;
       pt[draggingHandle.kind] = { x: dx, y: dy };
       if (pt.smooth !== false && !shiftPressed) {
         const otherKind = draggingHandle.kind === 'hIn' ? 'hOut' : 'hIn';
         const other = pt[otherKind], len = Math.hypot(dx, dy), otherLen = Math.hypot(other.x, other.y) || len;
         if (len > 0.5) pt[otherKind] = { x: round1((-dx / len) * otherLen), y: round1((-dy / len) * otherLen) };
       }
-      renderAll();
+      scheduleDragRender(it.type);
     }
     return;
   }
@@ -1561,7 +1552,7 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
       it.points[draggingVertex.index].x = round1(pt.x);
       it.points[draggingVertex.index].y = round1(pt.y);
       if (it.type === 'terrain') it.rings = [it.points];
-      renderAll();
+      scheduleDragRender(it.type);
     }
     return;
   }
@@ -1579,11 +1570,9 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
           it.x = round1(pt.x); it.y = round1(pt.y);
         } else if (draggingItem.kind === 'points') {
           it.points = draggingItem.origPoints.map(op => ({ ...op, x: round1(op.x + dx), y: round1(op.y + dy) }));
-          if (draggingItem.origRings) {
-            it.rings = draggingItem.origRings.map(r => r.map(op => ({ ...op, x: round1(op.x + dx), y: round1(op.y + dy) })));
-          }
+          if (draggingItem.origRings) it.rings = draggingItem.origRings.map(r => r.map(op => ({ ...op, x: round1(op.x + dx), y: round1(op.y + dy) })));
         }
-        renderAll();
+        scheduleDragRender(it.type);
       }
     }
     return;
@@ -1600,11 +1589,7 @@ function handlePointerUp() {
   if (draggingBase) { draggingBase = null; saveMeta(); }
   if (draggingHandle) { const it = state.items[draggingHandle.id]; draggingHandle = null; if (it) saveItem(it); }
   if (draggingVertex) { const it = state.items[draggingVertex.id]; draggingVertex = null; state.snapTarget = null; if (it) saveItem(it); }
-  if (draggingItem) {
-    const it = state.items[draggingItem.id], moved = draggingItem.moved;
-    draggingItem = null; state.snapTarget = null;
-    if (it && moved) saveItem(it);
-  }
+  if (draggingItem) { const it = state.items[draggingItem.id], moved = draggingItem.moved; draggingItem = null; state.snapTarget = null; if (it && moved) saveItem(it); }
 }
 
 svgEl.addEventListener('mousedown', e => handlePointerDown(e.clientX, e.clientY, e.target, e.button, e.detail));
@@ -1615,20 +1600,14 @@ svgEl.addEventListener('mouseleave', () => { state.showHoverPreview = false; ren
 svgEl.addEventListener('touchstart', e => {
   state.showHoverPreview = false;
   if (e.touches.length === 2) {
-    e.preventDefault();
-    touchTapCandidate = null;
-    isPanning = false; draggingItem = null; draggingVertex = null; draggingHandle = null;
+    e.preventDefault(); touchTapCandidate = null; isPanning = false; draggingItem = null; draggingVertex = null; draggingHandle = null;
     const [t1, t2] = e.touches;
     pinchState = { dist: Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY), cx: (t1.clientX + t2.clientX) / 2, cy: (t1.clientY + t2.clientY) / 2, zoom: state.zoom, panX: state.panX, panY: state.panY };
     return;
   }
   if (e.touches.length === 1) {
-    e.preventDefault();
-    const t = e.touches[0];
-    if (state.eyedropperCallback) {
-      handlePointerDown(t.clientX, t.clientY, document.elementFromPoint(t.clientX, t.clientY), 0, 1);
-      return;
-    }
+    e.preventDefault(); const t = e.touches[0];
+    if (state.eyedropperCallback) { handlePointerDown(t.clientX, t.clientY, document.elementFromPoint(t.clientX, t.clientY), 0, 1); return; }
     const isDrawTool = ['rail','road','boundary','river','terrain','station','symbol','text'].includes(state.tool);
     if (isDrawTool) touchTapCandidate = { x: t.clientX, y: t.clientY, moved: false };
     else handlePointerDown(t.clientX, t.clientY, document.elementFromPoint(t.clientX, t.clientY), 0, 1);
@@ -1637,24 +1616,17 @@ svgEl.addEventListener('touchstart', e => {
 
 svgEl.addEventListener('touchmove', e => {
   if (e.touches.length === 2 && pinchState) {
-    e.preventDefault();
-    touchTapCandidate = null;
+    e.preventDefault(); touchTapCandidate = null;
     const [t1, t2] = e.touches;
-    const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
-    const cx = (t1.clientX + t2.clientX) / 2, cy = (t1.clientY + t2.clientY) / 2;
-    const nextZoom = Math.max(0.15, Math.min(12, pinchState.zoom * (dist / pinchState.dist)));
-    const r = svgEl.getBoundingClientRect();
+    const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY), cx = (t1.clientX + t2.clientX) / 2, cy = (t1.clientY + t2.clientY) / 2;
+    const nextZoom = Math.max(0.15, Math.min(12, pinchState.zoom * (dist / pinchState.dist))), r = svgEl.getBoundingClientRect();
     state.panX = (cx - r.left) - ((pinchState.cx - r.left) - pinchState.panX) * (nextZoom / pinchState.zoom);
     state.panY = (cy - r.top) - ((pinchState.cy - r.top) - pinchState.panY) * (nextZoom / pinchState.zoom);
     state.zoom = nextZoom; updateViewport(); renderDraftLayer(); return;
   }
   if (e.touches.length === 1) {
-    e.preventDefault();
-    const t = e.touches[0];
-    if (touchTapCandidate) {
-      if (Math.hypot(t.clientX - touchTapCandidate.x, t.clientY - touchTapCandidate.y) > 10) touchTapCandidate.moved = true;
-      return;
-    }
+    e.preventDefault(); const t = e.touches[0];
+    if (touchTapCandidate) { if (Math.hypot(t.clientX - touchTapCandidate.x, t.clientY - touchTapCandidate.y) > 10) touchTapCandidate.moved = true; return; }
     handlePointerMove(t.clientX, t.clientY, false);
   }
 }, { passive: false });
@@ -1663,18 +1635,17 @@ svgEl.addEventListener('touchend', e => {
   if (e.touches.length < 2) pinchState = null;
   if (e.touches.length === 0) {
     if (touchTapCandidate && !touchTapCandidate.moved) {
-      const { x, y } = touchTapCandidate;
-      touchTapCandidate = null;
+      const { x, y } = touchTapCandidate; touchTapCandidate = null;
       if (state.drawingPoints.length === 0) {
         const hitEl = document.elementFromPoint(x, y)?.closest?.('.selectable-item');
         if (hitEl && autoSelectItem(hitEl.dataset.id)) { handlePointerUp(); return; }
       }
-      if (['terrain', 'river'].includes(state.tool) && !state.isAdmin) showToast('管理者ログインが必要です');
+      if (state.tool === 'river' && !state.isAdmin) showToast('管理者ログインが必要です');
+      else if (state.tool === 'terrain' && !state.isAdmin && state.draft.terrain.terrainType !== 'district') showToast('地形編集には管理者ログインが必要です');
       else if (['station', 'symbol', 'text'].includes(state.tool)) placePointToolItem(clientToWorld(x, y));
       else if (['rail', 'road', 'boundary', 'river', 'terrain'].includes(state.tool)) placeDrawingVertex(clientToWorld(x, y));
     }
-    touchTapCandidate = null;
-    handlePointerUp();
+    touchTapCandidate = null; handlePointerUp();
   }
 });
 
@@ -1683,41 +1654,33 @@ containerEl.addEventListener('wheel', e => {
   e.preventDefault();
   const nextZoom = Math.max(0.15, Math.min(12, state.zoom * (e.deltaY < 0 ? 1.12 : 0.89)));
   const r = svgEl.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
-  state.panX = mx - (mx - state.panX) * (nextZoom / state.zoom);
-  state.panY = my - (my - state.panY) * (nextZoom / state.zoom);
+  state.panX = mx - (mx - state.panX) * (nextZoom / state.zoom); state.panY = my - (my - state.panY) * (nextZoom / state.zoom);
   state.zoom = nextZoom; updateViewport(); renderDraftLayer();
 }, { passive: false });
 
 // ==================== バー＆UIイベント ====================
 document.getElementById('syncStatusBtn').onclick = () => showToast(state.syncDetail, 4000);
 document.getElementById('vModeMoveBtn').onclick  = () => setVertexMode('move');
-document.getElementById('vModeShiftBtn').onclick = () => { setVertexMode('shift'); showToast('ドラッグして線を丸ごと移動できます'); };
+document.getElementById('vModeShiftBtn').onclick = () => { setVertexMode('shift'); showToast('ドラッグして丸ごと移動できます'); };
 document.getElementById('vModeAddBtn').onclick   = () => { setVertexMode('add'); showToast('線の上をタップして頂点を追加'); };
 document.getElementById('vModeDelBtn').onclick   = () => { setVertexMode('delete'); showToast('消したい頂点をタップ'); };
 
 document.getElementById('pointMoveToggleBtn').onclick = () => {
-  state.pointMoveUnlocked = !state.pointMoveUnlocked;
-  updateSelectionBars(); renderAll();
+  state.pointMoveUnlocked = !state.pointMoveUnlocked; updateSelectionBars(); renderAll();
   showToast(state.pointMoveUnlocked ? '画面のどこをドラッグしても移動できます' : '位置を固定しました');
 };
 
 document.getElementById('vToggleSmoothBtn').onclick = () => {
-  const sel = state.items[state.selectedId];
-  if (!sel || state.selectedVertexIdx === null) return;
-  const pt = sel.points[state.selectedVertexIdx];
-  pt.smooth = pt.smooth === false ? true : false;
+  const sel = state.items[state.selectedId]; if (!sel || state.selectedVertexIdx === null) return;
+  const pt = sel.points[state.selectedVertexIdx]; pt.smooth = pt.smooth === false ? true : false;
   saveItem(sel); updateSelectionBars();
 };
 document.getElementById('vResetHandleBtn').onclick = () => {
-  const sel = state.items[state.selectedId];
-  if (!sel || state.selectedVertexIdx === null) return;
-  const pt = sel.points[state.selectedVertexIdx];
-  delete pt.hIn; delete pt.hOut; pt.smooth = true;
+  const sel = state.items[state.selectedId]; if (!sel || state.selectedVertexIdx === null) return;
+  const pt = sel.points[state.selectedVertexIdx]; delete pt.hIn; delete pt.hOut; pt.smooth = true;
   saveItem(sel); updateSelectionBars();
 };
-document.getElementById('vDeleteSelectedBtn').onclick = () => {
-  if (state.selectedId && state.selectedVertexIdx !== null) removeVertex(state.selectedId, state.selectedVertexIdx);
-};
+document.getElementById('vDeleteSelectedBtn').onclick = () => { if (state.selectedId && state.selectedVertexIdx !== null) removeVertex(state.selectedId, state.selectedVertexIdx); };
 
 const closeChoiceModal = () => { document.getElementById('vertexChoiceModal').classList.add('hidden'); pendingChoice = null; };
 document.getElementById('choiceCancelBtn').onclick = closeChoiceModal;
@@ -1728,75 +1691,43 @@ document.getElementById('choiceSelectVertexBtn').onclick = () => { if (pendingCh
 document.getElementById('expQuality').oninput = e => { document.getElementById('expQualityVal').textContent = e.target.value; };
 document.getElementById('exportImageBtn').onclick = exportMapImage;
 
-// 作成者専用：公開・非公開＆パスワード変更
 document.getElementById('ownerPrivateToggle').onchange = e => {
-  const entry = state.mapRegistry[state.roomId];
-  if (!entry || !isRoomOwner(entry)) return;
+  const entry = state.mapRegistry[state.roomId]; if (!entry || !isRoomOwner(entry)) return;
   const isPriv = e.target.checked;
-  if (isPriv && !entry.roomPwd) {
-    document.getElementById('ownerPwdBox').style.display = '';
-    document.getElementById('ownerPwdInput').focus();
-    showToast('入室パスワードを入力して「保存」を押してください');
-    return;
-  }
-  registerMapEntry({ ...entry, isPrivate: isPriv });
-  showToast(isPriv ? '非公開（パスワード制）にしました' : '公開エリアにしました');
+  if (isPriv && !entry.roomPwd) { document.getElementById('ownerPwdBox').style.display = ''; document.getElementById('ownerPwdInput').focus(); showToast('入室パスワードを入力して「保存」を押してください'); return; }
+  registerMapEntry({ ...entry, isPrivate: isPriv }); showToast(isPriv ? '非公開（パスワード制）にしました' : '公開エリアにしました');
 };
 document.getElementById('ownerPwdSaveBtn').onclick = () => {
-  const entry = state.mapRegistry[state.roomId];
-  if (!entry || !isRoomOwner(entry)) return;
-  const pwd = document.getElementById('ownerPwdInput').value.trim();
-  const isPriv = document.getElementById('ownerPrivateToggle').checked;
+  const entry = state.mapRegistry[state.roomId]; if (!entry || !isRoomOwner(entry)) return;
+  const pwd = document.getElementById('ownerPwdInput').value.trim(), isPriv = document.getElementById('ownerPrivateToggle').checked;
   if (isPriv && !pwd) { showToast('パスワードを入力してください'); return; }
-  registerMapEntry({ ...entry, isPrivate: isPriv, roomPwd: pwd });
-  showToast('公開設定とパスワードを保存しました');
+  registerMapEntry({ ...entry, isPrivate: isPriv, roomPwd: pwd }); showToast('公開設定とパスワードを保存しました');
 };
 
-// 非公開エリア入室モーダル
-document.getElementById('roomLockCancelBtn').onclick = () => {
-  document.getElementById('roomLockModal').classList.add('hidden');
-  state.pendingLockRoomId = null;
-  if (state.roomId !== 'nanriku-main') subscribeRoom('nanriku-main');
-};
+document.getElementById('roomLockCancelBtn').onclick = () => { document.getElementById('roomLockModal').classList.add('hidden'); state.pendingLockRoomId = null; if (state.roomId !== 'nanriku-main') subscribeRoom('nanriku-main'); };
 const submitRoomLockPwd = () => {
-  const entry = state.mapRegistry[state.pendingLockRoomId];
-  if (!entry) return;
+  const entry = state.mapRegistry[state.pendingLockRoomId]; if (!entry) return;
   if (document.getElementById('roomLockPwdInput').value === (entry.roomPwd || '')) {
-    markRoomUnlocked(entry.id);
-    document.getElementById('roomLockModal').classList.add('hidden');
-    state.pendingLockRoomId = null;
-    subscribeRoom(entry.id);
-    showToast(`「${entry.title || entry.id}」に入室しました`);
-  } else {
-    document.getElementById('roomLockError').classList.remove('hidden');
-  }
+    markRoomUnlocked(entry.id); document.getElementById('roomLockModal').classList.add('hidden'); state.pendingLockRoomId = null;
+    subscribeRoom(entry.id); showToast(`「${entry.title || entry.id}」に入室しました`);
+  } else document.getElementById('roomLockError').classList.remove('hidden');
 };
 document.getElementById('roomLockSubmitBtn').onclick = submitRoomLockPwd;
 document.getElementById('roomLockPwdInput').onkeydown = e => { if (e.key === 'Enter') submitRoomLockPwd(); };
-
-// 新規エリア作成時の非公開チェック連動
-document.getElementById('newMapPrivateCheck').onchange = e => {
-  document.getElementById('newMapPwdInput').classList.toggle('hidden', !e.target.checked);
-};
+document.getElementById('newMapPrivateCheck').onchange = e => document.getElementById('newMapPwdInput').classList.toggle('hidden', !e.target.checked);
 
 function applyAdminUI() {
   const btn = document.getElementById('adminAuthBtn'), lbl = document.getElementById('adminLabel'), icon = document.getElementById('adminLockIcon');
   const clearTop = document.getElementById('clearAllTopBtn'), baseControls = document.getElementById('adminBaseControls'), baseBadge = document.getElementById('adminBaseBadge'), dangerBox = document.getElementById('adminDangerBox');
   if (state.isAdmin) {
-    lbl.textContent = '管理者ON'; btn.classList.replace('bg-slate-800', 'bg-indigo-600');
-    icon.setAttribute('class', 'w-3.5 h-3.5 text-emerald-300');
-    clearTop.classList.remove('hidden'); clearTop.classList.add('inline-flex');
-    baseControls.classList.remove('hidden'); baseBadge.textContent = '編集可';
-    baseBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold';
-    dangerBox.classList.remove('hidden');
+    lbl.textContent = '管理者ON'; btn.classList.replace('bg-slate-800', 'bg-indigo-600'); icon.setAttribute('class', 'w-3.5 h-3.5 text-emerald-300');
+    clearTop.classList.remove('hidden'); clearTop.classList.add('inline-flex'); baseControls.classList.remove('hidden');
+    baseBadge.textContent = '編集可'; baseBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold'; dangerBox.classList.remove('hidden');
   } else {
-    lbl.textContent = '管理者ログイン'; btn.classList.replace('bg-indigo-600', 'bg-slate-800');
-    icon.setAttribute('class', 'w-3.5 h-3.5 text-slate-400');
-    clearTop.classList.add('hidden'); clearTop.classList.remove('inline-flex');
-    baseControls.classList.add('hidden'); baseBadge.textContent = '管理者ロック中';
-    baseBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600';
-    dangerBox.classList.add('hidden'); state.dragBaseMode = false;
-    document.getElementById('dragBaseImageToggle').checked = false;
+    lbl.textContent = '管理者ログイン'; btn.classList.replace('bg-indigo-600', 'bg-slate-800'); icon.setAttribute('class', 'w-3.5 h-3.5 text-slate-400');
+    clearTop.classList.add('hidden'); clearTop.classList.remove('inline-flex'); baseControls.classList.add('hidden');
+    baseBadge.textContent = '管理者ロック中'; baseBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600';
+    dangerBox.classList.add('hidden'); state.dragBaseMode = false; document.getElementById('dragBaseImageToggle').checked = false;
   }
   updateSelectionBars(); renderAll(); renderRightPanel(); renderMapRegistryList();
 }
@@ -1820,8 +1751,7 @@ function renderBaseImageList() {
 function syncBaseEditorInputs() {
   const ed = document.getElementById('selectedBaseEditor'), img = state.baseImages.find(b => b.id === state.selectedBaseId);
   if (!img) { ed.classList.add('hidden'); return; }
-  ed.classList.remove('hidden');
-  document.getElementById('selBaseName').textContent = img.name;
+  ed.classList.remove('hidden'); document.getElementById('selBaseName').textContent = img.name;
   document.getElementById('baseScaleSlider').value = img.scale; document.getElementById('baseScaleVal').textContent = `${img.scale}%`;
   document.getElementById('baseXInput').value = img.x; document.getElementById('baseYInput').value = img.y;
   document.getElementById('baseOpacitySlider').value = img.opacity; document.getElementById('baseOpacityVal').textContent = `${img.opacity}%`;
@@ -1830,13 +1760,13 @@ function syncBaseEditorInputs() {
 
 function loadSample() {
   [
-    { id:'smp_ter1', sample:true, type:'terrain', terrainType:'plain', points:[{x:-120,y:-80},{x:220,y:-100},{x:280,y:160},{x:-80,y:190}], rings:[[{x:-120,y:-80},{x:220,y:-100},{x:280,y:160},{x:-80,y:190}]] },
-    { id:'smp_riv1', sample:true, type:'river', name:'河川', color:'#38bdf8', width:8, curved:true, points:[{x:-150,y:-140},{x:40,y:-20},{x:160,y:110},{x:320,y:240}] },
-    { id:'smp_road1', sample:true, type:'road', name:'道路', roadType:'expressway', color:'#16a34a', borderColor:'#14532d', width:7, curved:true, points:[{x:-100,y:120},{x:120,y:80},{x:380,y:90}] },
-    { id:'smp_rail1', sample:true, type:'rail', name:'路線', color:'#1e293b', width:5, jnr:true, doubleLine:false, curved:true, points:[{x:-110,y:30},{x:60,y:10},{x:220,y:40},{x:430,y:10}] },
-    { id:'smp_st1', sample:true, type:'station', name:'駅', style:'box', major:true, color:'#1e293b', vertical:false, rotate:0, fontId:'hiragino_kaku', fontWeight:600, fontSize:11, x:60, y:10 },
-    { id:'smp_sym1', sample:true, type:'symbol', symbolId:'map_pin', name:'市役所', labelPos:'right', color:'#ea4335', size:1.2, fontSize:13, fontId:'hiragino_kaku', fontWeight:600, x:95, y:-25 },
-    { id:'smp_txt1', sample:true, type:'text', text:'地名', size:14, color:'#0284c7', bold:true, italic:false, halo:true, spacing:4, rotate:0, fontId:'hiragino_kaku', x:180, y:135 }
+    { id:'smp_ter1', sample:true, type:'terrain', terrainType:'plain', curved:true, lod:'wide', points:[{x:-120,y:-80},{x:220,y:-100},{x:280,y:160},{x:-80,y:190}], rings:[[{x:-120,y:-80},{x:220,y:-100},{x:280,y:160},{x:-80,y:190}]] },
+    { id:'smp_riv1', sample:true, type:'river', name:'河川', color:'#7cc7ed', width:8, curved:true, lod:'wide', points:[{x:-150,y:-140},{x:40,y:-20},{x:160,y:110},{x:320,y:240}] },
+    { id:'smp_road1', sample:true, type:'road', name:'道路', roadType:'expressway', color:'#2da46e', borderColor:'#166534', width:7, curved:true, lod:'wide', points:[{x:-100,y:120},{x:120,y:80},{x:380,y:90}] },
+    { id:'smp_rail1', sample:true, type:'rail', name:'路線', color:'#1e293b', width:5, jnr:true, doubleLine:false, dash:'', curved:true, lod:'wide', points:[{x:-110,y:30},{x:60,y:10},{x:220,y:40},{x:430,y:10}] },
+    { id:'smp_st1', sample:true, type:'station', name:'駅', style:'box', major:true, color:'#1e293b', vertical:false, rotate:0, fontId:'hiragino_kaku', fontWeight:600, fontSize:11, code:'JC01', badgeShape:'square', badgeColor:'#0284c7', lod:'wide', x:60, y:10 },
+    { id:'smp_sym1', sample:true, type:'symbol', symbolId:'map_pin', name:'市役所', labelPos:'right', color:'#ea4335', size:1.2, fontSize:13, rotate:0, fontId:'hiragino_kaku', fontWeight:600, lod:'mid', x:95, y:-25 },
+    { id:'smp_txt1', sample:true, type:'text', text:'地名', size:14, color:'#334155', bold:true, italic:false, halo:true, spacing:4, rotate:0, fontId:'hiragino_kaku', lod:'wide', x:180, y:135 }
   ].forEach(saveItem);
   showToast('サンプルを読み込みました');
 }
@@ -1864,30 +1794,17 @@ document.getElementById('openMapListBtn').onclick = () => { renderMapRegistryLis
 document.getElementById('closeMapListBtn').onclick = () => document.getElementById('mapListModal').classList.add('hidden');
 document.getElementById('copyRoomUrlBtn').onclick = () => { const e = state.mapRegistry[state.roomId]; copyShareUrl(state.roomId, e?.title || state.roomId); };
 document.getElementById('createNewMapBtn').onclick = () => {
-  const title = document.getElementById('newMapTitleInput').value.trim();
-  if (!title) { showToast('エリア名を入力してください'); return; }
-  const isPrivate = document.getElementById('newMapPrivateCheck').checked;
-  const roomPwd = document.getElementById('newMapPwdInput').value.trim();
+  const title = document.getElementById('newMapTitleInput').value.trim(); if (!title) { showToast('エリア名を入力してください'); return; }
+  const isPrivate = document.getElementById('newMapPrivateCheck').checked, roomPwd = document.getElementById('newMapPwdInput').value.trim();
   if (isPrivate && !roomPwd) { showToast('非公開エリアの入室パスワードを入力してください'); return; }
-
   let rawId = document.getElementById('newMapIdInput').value.trim().replace(/[^a-zA-Z0-9_-]/g, '');
   if (!rawId) rawId = `area_${Date.now().toString(36)}`;
-
-  registerMapEntry({
-    id: rawId, title, desc: document.getElementById('newMapDescInput').value.trim(),
-    createdAt: Date.now(), isPrivate, roomPwd: isPrivate ? roomPwd : '', ownerUid: state.myUid
-  });
+  registerMapEntry({ id: rawId, title, desc: document.getElementById('newMapDescInput').value.trim(), createdAt: Date.now(), isPrivate, roomPwd: isPrivate ? roomPwd : '', ownerUid: state.myUid });
   markRoomUnlocked(rawId);
-
-  document.getElementById('newMapTitleInput').value = '';
-  document.getElementById('newMapIdInput').value = '';
-  document.getElementById('newMapDescInput').value = '';
-  document.getElementById('newMapPrivateCheck').checked = false;
-  document.getElementById('newMapPwdInput').value = '';
-  document.getElementById('newMapPwdInput').classList.add('hidden');
+  document.getElementById('newMapTitleInput').value = ''; document.getElementById('newMapIdInput').value = ''; document.getElementById('newMapDescInput').value = '';
+  document.getElementById('newMapPrivateCheck').checked = false; document.getElementById('newMapPwdInput').value = ''; document.getElementById('newMapPwdInput').classList.add('hidden');
   document.getElementById('mapListModal').classList.add('hidden');
-  subscribeRoom(rawId);
-  showToast(`新エリア「${title}」を${isPrivate ? '非公開で' : ''}作成しました`);
+  subscribeRoom(rawId); showToast(`新エリア「${title}」を作成しました`);
 };
 
 document.querySelectorAll('.tool-btn').forEach(b => b.onclick = () => setTool(b.dataset.tool));
@@ -1927,21 +1844,16 @@ document.getElementById('lodToggle').onchange = e => { state.lodEnabled = e.targ
 document.getElementById('adminAuthBtn').onclick = () => {
   if (state.isAdmin) { state.isAdmin = false; applyAdminUI(); showToast('管理者ロック'); return; }
   document.getElementById('adminPwdInput').value = ''; document.getElementById('adminPwdError').classList.add('hidden');
-  document.getElementById('adminModal').classList.remove('hidden');
-  setTimeout(() => document.getElementById('adminPwdInput').focus(), 50);
+  document.getElementById('adminModal').classList.remove('hidden'); setTimeout(() => document.getElementById('adminPwdInput').focus(), 50);
 };
 document.getElementById('adminModalCancel').onclick = () => document.getElementById('adminModal').classList.add('hidden');
 const submitAdminPwd = () => {
-  if (document.getElementById('adminPwdInput').value === state.adminPwd) {
-    state.isAdmin = true; document.getElementById('adminModal').classList.add('hidden'); applyAdminUI(); showToast('管理者モード解除');
-  } else document.getElementById('adminPwdError').classList.remove('hidden');
+  if (document.getElementById('adminPwdInput').value === state.adminPwd) { state.isAdmin = true; document.getElementById('adminModal').classList.add('hidden'); applyAdminUI(); showToast('管理者モード解除'); }
+  else document.getElementById('adminPwdError').classList.remove('hidden');
 };
 document.getElementById('adminModalSubmit').onclick = submitAdminPwd;
 document.getElementById('adminPwdInput').onkeydown = e => { if (e.key === 'Enter') submitAdminPwd(); };
-document.getElementById('saveAdminPwdBtn').onclick = () => {
-  const v = document.getElementById('newAdminPwdInput').value.trim(); if (!v) return;
-  state.adminPwd = v; document.getElementById('newAdminPwdInput').value = ''; saveMeta(); showToast('パスワード変更完了');
-};
+document.getElementById('saveAdminPwdBtn').onclick = () => { const v = document.getElementById('newAdminPwdInput').value.trim(); if (!v) return; state.adminPwd = v; document.getElementById('newAdminPwdInput').value = ''; saveMeta(); showToast('パスワード変更完了'); };
 
 document.getElementById('baseImageInput').onchange = e => {
   Array.from(e.target.files).forEach(file => {
@@ -1950,8 +1862,7 @@ document.getElementById('baseImageInput').onchange = e => {
       const imgObj = new Image();
       imgObj.onload = () => {
         const item = { id: uid('img'), name: file.name, dataUrl: reader.result, x: -200, y: -150, scale: 100, opacity: 80, saturate: 100, visible: true, w: imgObj.naturalWidth || 1000, h: imgObj.naturalHeight || 700 };
-        state.baseImages.push(item); state.selectedBaseId = item.id;
-        renderBaseImages(); renderBaseImageList(); saveMeta();
+        state.baseImages.push(item); state.selectedBaseId = item.id; renderBaseImages(); renderBaseImageList(); saveMeta();
       };
       imgObj.src = reader.result;
     };
@@ -1980,9 +1891,7 @@ document.getElementById('clearSampleBtn').onclick = () => {
 const clearAllHandler = () => {
   if (!state.isAdmin) return;
   const title = state.mapRegistry[state.roomId]?.title || state.roomId;
-  if (confirm(`現在のエリア「${title}」の全オブジェクトのみ消去しますか？`)) {
-    deleteItemsBatch(Object.keys(state.items)); showToast(`「${title}」を全消去しました`);
-  }
+  if (confirm(`現在のエリア「${title}」の全オブジェクトのみ消去しますか？`)) { deleteItemsBatch(Object.keys(state.items)); showToast(`「${title}」を全消去しました`); }
 };
 document.getElementById('clearAllTopBtn').onclick = clearAllHandler;
 document.getElementById('clearAllBtn2').onclick = clearAllHandler;
