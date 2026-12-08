@@ -153,24 +153,39 @@
           </g>
         </svg>
 
-        <div id="drawingBanner" class="hidden absolute top-2 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur text-white px-3 py-1.5 rounded-xl shadow-lg flex flex-wrap items-center justify-center gap-2 text-xs z-20 max-w-[94%]">
-          <span id="drawingGuideText">タップで頂点を追加</span>
-          <button id="undoVertexBtn" class="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-[11px] font-semibold">1つ戻す</button>
-          <button id="finishDrawBtn" class="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold">確定</button>
-          <button id="cancelDrawBtn" class="px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold">中止</button>
+<div id="drawingBanner" class="hidden absolute top-2 inset-x-1.5 mx-auto w-fit max-w-[calc(100%-12px)] bg-slate-900/90 backdrop-blur text-white px-2.5 py-1.5 rounded-xl shadow-lg flex items-center gap-1.5 text-xs z-20 overflow-x-auto">
+          <span id="drawingGuideText" class="shrink-0 whitespace-nowrap">タップで頂点を追加</span>
+          <button id="undoVertexBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-[11px] font-semibold">1つ戻す</button>
+          <button id="finishDrawBtn" class="shrink-0 whitespace-nowrap px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold">確定</button>
+          <button id="cancelDrawBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold">中止</button>
         </div>
 
-        <div id="vertexEditBar" class="hidden absolute top-2 left-1/2 -translate-x-1/2 bg-white/95 backdrop-blur border border-slate-300 px-2 py-1.5 rounded-xl shadow-lg flex flex-wrap items-center justify-center gap-1 text-xs z-20 max-w-[94%]">
-          <button id="vModeMoveBtn" class="px-2 py-1 rounded-lg font-bold text-[11px] transition">頂点を移動</button>
-          <button id="vModeCurveBtn" class="px-2 py-1 rounded-lg font-bold text-[11px] transition">頂点の傾き</button>
-          <button id="vModeShiftBtn" class="px-2 py-1 rounded-lg font-bold text-[11px] transition">全体を移動</button>
-          <button id="vModeAddBtn" class="px-2 py-1 rounded-lg font-bold text-[11px] transition">＋ 頂点追加</button>
-          <button id="vModeDelBtn" class="px-2 py-1 rounded-lg font-bold text-[11px] transition">− 頂点削除</button>
-          <div id="vertexSelectedActions" class="hidden flex items-center gap-1 pl-1 border-l border-slate-200">
-            <button id="vToggleSmoothBtn" class="px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold">連動: ON</button>
-            <button id="vResetHandleBtn" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold">初期化</button>
-            <button id="vDeleteSelectedBtn" class="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold">頂点削除</button>
+        <div id="vertexEditBar" class="hidden absolute top-2 inset-x-1.5 mx-auto w-fit max-w-[calc(100%-12px)] bg-white/95 backdrop-blur border border-slate-300 px-1.5 py-1 rounded-xl shadow-lg flex items-center gap-1 text-xs z-20 overflow-x-auto">
+          <button id="vModeMoveBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">頂点を移動</button>
+          <button id="vModeCurveBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">頂点の傾き</button>
+          <button id="vModeShiftBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">全体を移動</button>
+          <button id="vModeAddBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">＋追加</button>
+          <button id="vModeDelBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">−削除</button>
+          <div id="vertexSelectedActions" class="hidden flex items-center gap-1 pl-1 border-l border-slate-200 shrink-0">
+            <button id="vToggleSmoothBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold">連動: ON</button>
+            <button id="vResetHandleBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold">初期化</button>
+            <button id="vDeleteSelectedBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold">頂点削除</button>
           </div>
+        </div>
+
+        <div id="pointMoveBar" class="hidden absolute top-2 inset-x-1.5 mx-auto w-fit max-w-[calc(100%-12px)] bg-white/95 backdrop-blur border border-slate-300 px-2.5 py-1 rounded-xl shadow-lg flex items-center gap-2 text-xs z-20 overflow-x-auto">
+          <button id="pointMoveToggleBtn" type="button" class="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg font-bold text-[11px] transition">位置固定中（タップで移動ON）</button>
+        </div>
+
+        <!-- 複数選択・グループ操作バー -->
+        <div id="multiSelectBar" class="hidden absolute top-2 inset-x-1.5 mx-auto w-fit max-w-[calc(100%-12px)] bg-white/95 backdrop-blur border border-indigo-300 px-2 py-1 rounded-xl shadow-lg flex items-center gap-1.5 text-xs z-20 overflow-x-auto">
+          <span id="multiSelectCount" class="shrink-0 whitespace-nowrap font-bold text-indigo-700 text-[11px]">2個選択中</span>
+          <button id="multiMoveToggleBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition">まとめて移動: OFF</button>
+          <button id="groupBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px]">グループ化</button>
+          <button id="ungroupBtn" type="button" class="hidden shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-white font-bold text-[11px]">グループ解除</button>
+          <button id="multiDeleteBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]">一括撤去</button>
+          <button id="multiClearBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-semibold text-[11px]">解除</button>
+        </div>
         </div>
 
         <div id="pointMoveBar" class="hidden absolute top-2 left-1/2 -translate-x-1/2 bg-white/95 backdrop-blur border border-slate-300 px-2.5 py-1.5 rounded-xl shadow-lg flex items-center gap-2 text-xs z-20 max-w-[94%]">
