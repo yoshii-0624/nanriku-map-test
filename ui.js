@@ -146,8 +146,8 @@ export function updateSelectionBars() {
     const mMoveBtn = document.getElementById('multiMoveToggleBtn');
     mMoveBtn.textContent = state.multiMoveUnlocked ? 'まとめて移動: ON' : 'まとめて移動: OFF';
     mMoveBtn.className = state.multiMoveUnlocked
-      ? 'px-2 py-1 rounded-lg bg-sky-600 text-white font-bold text-[11px] shadow transition'
-      : 'px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition';
+      ? 'shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-sky-600 text-white font-bold text-[11px] shadow transition'
+      : 'shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition';
     document.getElementById('ungroupBtn').classList.toggle('hidden', !state.selectedIds.some(id => !!state.items[id]?.groupId));
     return;
   }
@@ -175,7 +175,7 @@ export function updateSelectionBars() {
       const showCurveBtns = state.vertexMode === 'curve' && sel.curved;
       smBtn.style.display = showCurveBtns ? '' : 'none';
       smBtn.textContent = isSmooth ? '連動: ON' : '片側折れ';
-      smBtn.className = isSmooth ? 'px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold' : 'px-2 py-1 rounded-lg bg-slate-200 border border-slate-400 text-slate-800 text-[10px] font-bold';
+      smBtn.className = isSmooth ? 'shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold' : 'shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-200 border border-slate-400 text-slate-800 text-[10px] font-bold';
       document.getElementById('vResetHandleBtn').style.display = showCurveBtns ? '' : 'none';
     } else actBox.classList.add('hidden');
   } else vBar.classList.add('hidden');
@@ -185,7 +185,7 @@ export function updateSelectionBars() {
     pBar.classList.remove('hidden');
     const btn = document.getElementById('pointMoveToggleBtn');
     btn.textContent = state.pointMoveUnlocked ? '移動ON（画面をドラッグで移動）' : '位置固定中（タップで移動ON）';
-    btn.className = state.pointMoveUnlocked ? 'px-2.5 py-1 rounded-lg bg-sky-600 text-white font-bold text-[11px] shadow transition' : 'px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition';
+    btn.className = state.pointMoveUnlocked ? 'shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg bg-sky-600 text-white font-bold text-[11px] shadow transition' : 'shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition';
   } else pBar.classList.add('hidden');
 }
 
@@ -224,8 +224,17 @@ export function ungroupSelectedItems() {
 }
 
 // ==================== オブジェクト一覧モーダル ====================
+let objListFolded = false;
+function applyObjectListFold() {
+  const drawer = document.getElementById('objectListDrawer');
+  const arrow = document.getElementById('objListFoldArrow');
+  if (drawer) drawer.classList.toggle('hidden', objListFolded);
+  if (arrow) arrow.textContent = objListFolded ? '◀' : '▶';
+}
+
 function renderObjectListModal() {
   const body = document.getElementById('objectListBody');
+  if (!body) return;
   const filterType = document.getElementById('objFilterType').value;
   const kw = document.getElementById('objSearchInput').value.trim().toLowerCase();
   const list = Object.values(state.items).filter(it => {
@@ -237,27 +246,36 @@ function renderObjectListModal() {
   document.getElementById('objListSelInfo').textContent = `${state.selectedIds.length}個選択中`;
   body.innerHTML = '';
   if (!list.length) { body.innerHTML = `<div class="text-center text-slate-400 py-8">該当するオブジェクトがありません</div>`; return; }
+
   const frag = document.createDocumentFragment();
   list.forEach(it => {
     const checked = isItemSelected(it.id);
+    const curName = it.type === 'text' ? (it.text || '') : (it.name || '');
+    const ph = getItemDisplayTitle(it);
     const row = document.createElement('div');
-    row.className = `flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border ${checked ? 'bg-indigo-50 border-indigo-400' : 'bg-white border-slate-200 hover:bg-slate-50'}`;
+    row.className = `flex items-center gap-1.5 px-1.5 py-1 rounded-lg border ${checked ? 'bg-indigo-50 border-indigo-400' : 'bg-white border-slate-200'}`;
     row.innerHTML = `
-      <label class="flex items-center gap-2 flex-1 min-w-0 cursor-pointer">
-        <input type="checkbox" class="obj-list-cb accent-indigo-600" ${checked ? 'checked' : ''}/>
-        <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold shrink-0">${LAYER_LABELS[it.type] || it.type}</span>
-        <span class="truncate font-semibold text-slate-800">${esc(getItemDisplayTitle(it))}</span>
-        ${it.groupId ? '<span class="px-1 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-bold shrink-0">グループ</span>' : ''}
-      </label>
-      <button type="button" class="obj-focus-btn px-2 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-[10px] font-semibold shrink-0">選択</button>`;
+      <input type="checkbox" class="obj-list-cb accent-indigo-600 shrink-0" ${checked ? 'checked' : ''}/>
+      <span class="px-1 py-0.5 rounded bg-slate-100 text-slate-500 text-[9px] font-bold shrink-0">${(LAYER_LABELS[it.type] || it.type).slice(0, 2)}</span>
+      <input type="text" class="obj-name-input flex-1 min-w-0 bg-transparent border border-transparent focus:border-indigo-400 focus:bg-white rounded px-1 py-0.5 font-semibold text-slate-800 text-[11px]" value="${esc(curName)}" placeholder="${esc(ph)}"/>
+      ${it.groupId ? '<span class="px-1 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[8px] font-bold shrink-0">G</span>' : ''}
+      <button type="button" class="obj-focus-btn px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-[10px] font-semibold shrink-0">選択</button>`;
+
     row.querySelector('.obj-list-cb').onchange = () => {
       state.tool = 'select'; selectWithGroupAwareness(it.id, true);
       updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
     };
+    row.querySelector('.obj-name-input').onchange = e => {
+      const val = e.target.value;
+      const latest = state.items[it.id];
+      if (!latest) return;
+      if (latest.type === 'text') saveItem({ ...latest, text: val });
+      else saveItem({ ...latest, name: val });
+      if (state.selectedId === it.id) renderRightPanel();
+    };
     row.querySelector('.obj-focus-btn').onclick = () => {
       state.tool = 'select'; selectWithGroupAwareness(it.id, false);
-      document.getElementById('objectListModal').classList.add('hidden');
-      updateSelectionBars(); renderAll(); renderRightPanel();
+      updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
     };
     frag.appendChild(row);
   });
@@ -408,14 +426,23 @@ function bindRangeNumber(id, min, max, step, onChange, inputMax = max) {
 }
 
 function moveZOrder(it, dir) {
-  const same = Object.values(state.items).filter(x => x.type === it.type).sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
+  if (!it) return;
+  const same = Object.values(state.items)
+    .filter(x => x.type === it.type)
+    .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
   const idx = same.findIndex(x => x.id === it.id);
   if (idx === -1 || same.length < 2) return;
-  const zs = same.map(x => x.zIndex || 0);
-  if (dir === 'front') { saveItem({ ...it, zIndex: Math.max(...zs) + 1 }); showToast('最前面へ移動しました'); }
-  else if (dir === 'back') { saveItem({ ...it, zIndex: Math.min(...zs) - 1 }); showToast('最背面へ移動しました'); }
-  else if (dir === 'forward' && idx < same.length - 1) { saveItem({ ...it, zIndex: (same[idx + 1].zIndex || 0) + 0.5 }); showToast('1つ前面へ移動しました'); }
-  else if (dir === 'backward' && idx > 0) { saveItem({ ...it, zIndex: (same[idx - 1].zIndex || 0) - 0.5 }); showToast('1つ背面へ移動しました'); }
+
+  const [target] = same.splice(idx, 1);
+  if (dir === 'front') same.push(target);
+  else if (dir === 'back') same.unshift(target);
+  else if (dir === 'forward') same.splice(Math.min(same.length, idx + 1), 0, target);
+  else if (dir === 'backward') same.splice(Math.max(0, idx - 1), 0, target);
+
+  const reindexed = same.map((item, i) => ({ ...item, zIndex: i }));
+  saveItemsBatch(reindexed);
+  const label = { front: '最前面', forward: '1つ前面', backward: '1つ背面', back: '最背面' }[dir];
+  showToast(`${label}へ移動しました`);
 }
 
 function renderZOrderButtons() {
@@ -951,14 +978,30 @@ export function initUIEvents() {
   on('choiceDelVertexBtn', 'onclick', () => { if (runtime.pendingChoice) hooks.removeVertex(runtime.pendingChoice.item.id, runtime.pendingChoice.nearIdx); closeChoiceModal(); });
   on('choiceSelectVertexBtn', 'onclick', () => { if (runtime.pendingChoice) { state.vertexMode = 'curve'; state.selectedVertexIdx = runtime.pendingChoice.nearIdx; updateSelectionBars(); renderDraftLayer(); } closeChoiceModal(); });
 
-  const openObjectList = () => { renderObjectListModal(); document.getElementById('objectListModal')?.classList.remove('hidden'); };
+const openObjectList = () => {
+    objListFolded = false;
+    applyObjectListFold();
+    renderObjectListModal();
+    document.getElementById('objectListModal')?.classList.remove('hidden');
+  };
   on('openObjectListTopBtn', 'onclick', openObjectList);
   on('openObjectListBtn', 'onclick', openObjectList);
+  on('toggleObjectListFoldBtn', 'onclick', () => { objListFolded = !objListFolded; applyObjectListFold(); });
   on('closeObjectListBtn', 'onclick', () => document.getElementById('objectListModal')?.classList.add('hidden'));
   on('objListDoneBtn', 'onclick', () => document.getElementById('objectListModal')?.classList.add('hidden'));
   on('objFilterType', 'onchange', renderObjectListModal);
   on('objSearchInput', 'oninput', renderObjectListModal);
   on('objListGroupBtn', 'onclick', () => { groupSelectedItems(); renderObjectListModal(); });
+
+  const applyObjListZ = (dir) => {
+    if (!state.selectedIds.length) { showToast('順序を変えたいオブジェクトを選択してください'); return; }
+    state.selectedIds.forEach(id => { if (state.items[id]) moveZOrder(state.items[id], dir); });
+    renderObjectListModal();
+  };
+  on('objZFrontBtn', 'onclick', () => applyObjListZ('front'));
+  on('objZForwardBtn', 'onclick', () => applyObjListZ('forward'));
+  on('objZBackwardBtn', 'onclick', () => applyObjListZ('backward'));
+  on('objZBackBtn', 'onclick', () => applyObjListZ('back'));
 
   on('expQuality', 'oninput', e => { const el = document.getElementById('expQualityVal'); if (el) el.textContent = e.target.value; });
   on('exportImageBtn', 'onclick', exportMapImage);
