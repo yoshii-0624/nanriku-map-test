@@ -37,7 +37,7 @@ export function closeMobilePanel() {
   document.getElementById('toggleRightPanelBtn')?.classList.remove('hidden');
 }
 
-// ==================== ヘッダー・オーナー鍵設定 ====================
+// ==================== ヘッダー・公開／パスワード表示 ====================
 export function updateCurrentMapHeader() {
   const entry = state.mapRegistry[state.roomId];
   const titleEl = document.getElementById('currentMapTitle');
@@ -49,18 +49,18 @@ export function updateCurrentMapHeader() {
 
 function renderOwnerAccessUI() {
   const entry = state.mapRegistry[state.roomId];
-  const badge = document.getElementById('ownerBadge'), controls = document.getElementById('ownerControls'), lockedMsg = document.getElementById('ownerLockedMsg');
-  if (!badge) return;
-  if (entry && isRoomOwner(entry)) {
-    badge.textContent = 'あなたが作成者'; badge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold';
-    controls.classList.remove('hidden'); lockedMsg.classList.add('hidden');
-    document.getElementById('ownerPrivateToggle').checked = !!entry.isPrivate;
-    document.getElementById('ownerPwdInput').value = entry.roomPwd || '';
-    document.getElementById('ownerPwdBox').style.display = entry.isPrivate ? '' : 'none';
-  } else {
-    badge.textContent = entry?.isPrivate ? '🔒 非公開' : '公開中'; badge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold';
-    controls.classList.add('hidden'); lockedMsg.classList.remove('hidden');
-  }
+  const badge = document.getElementById('ownerBadge');
+  if (!badge || !entry) return;
+  badge.textContent = entry.isPrivate ? '🔒 非公開' : '公開中';
+  badge.className = entry.isPrivate
+    ? 'text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold'
+    : 'text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold';
+  const toggle = document.getElementById('ownerPrivateToggle');
+  const pwdIn = document.getElementById('ownerPwdInput');
+  const pwdBox = document.getElementById('ownerPwdBox');
+  if (toggle) toggle.checked = !!entry.isPrivate;
+  if (pwdIn) pwdIn.value = entry.roomPwd || '';
+  if (pwdBox) pwdBox.style.display = entry.isPrivate ? '' : 'none';
 }
 
 export function openRoomLockModal(entry) {
@@ -214,7 +214,7 @@ export function ungroupSelectedItems() {
   showToast('グループを解除しました');
 }
 
-// ==================== オブジェクト一覧モーダル ====================
+// ==================== オブジェクト一覧パネル（右端ドック・直接リネーム） ====================
 let objListFolded = false;
 function applyObjectListFold() {
   const drawer = document.getElementById('objectListDrawer');
@@ -969,7 +969,8 @@ export function initUIEvents() {
   on('choiceDelVertexBtn', 'onclick', () => { if (runtime.pendingChoice) hooks.removeVertex(runtime.pendingChoice.item.id, runtime.pendingChoice.nearIdx); closeChoiceModal(); });
   on('choiceSelectVertexBtn', 'onclick', () => { if (runtime.pendingChoice) { state.vertexMode = 'curve'; state.selectedVertexIdx = runtime.pendingChoice.nearIdx; updateSelectionBars(); renderDraftLayer(); } closeChoiceModal(); });
 
-const openObjectList = () => {
+  // オブジェクト一覧（右端ドック）
+  const openObjectList = () => {
     objListFolded = false;
     applyObjectListFold();
     renderObjectListModal();
@@ -997,20 +998,26 @@ const openObjectList = () => {
   on('expQuality', 'oninput', e => { const el = document.getElementById('expQualityVal'); if (el) el.textContent = e.target.value; });
   on('exportImageBtn', 'onclick', exportMapImage);
 
+  // パネル内の公開・パスワード設定（入室者なら誰でも変更可）
   on('ownerPrivateToggle', 'onchange', e => {
-    const entry = state.mapRegistry[state.roomId]; if (!entry || !isRoomOwner(entry)) return;
+    const entry = state.mapRegistry[state.roomId]; if (!entry) return;
     const isPriv = e.target.checked;
     if (isPriv && !entry.roomPwd) { document.getElementById('ownerPwdBox').style.display = ''; document.getElementById('ownerPwdInput').focus(); showToast('入室パスワードを入力して「保存」を押してください'); return; }
-    registerMapEntry({ ...entry, isPrivate: isPriv }); showToast(isPriv ? '非公開（パスワード制）にしました' : '公開エリアにしました');
+    registerMapEntry({ ...entry, isPrivate: isPriv });
+    if (isPriv) markRoomUnlocked(entry.id);
+    showToast(isPriv ? '非公開（パスワード制）にしました' : '公開エリアにしました');
   });
   on('ownerPwdSaveBtn', 'onclick', () => {
-    const entry = state.mapRegistry[state.roomId]; if (!entry || !isRoomOwner(entry)) return;
+    const entry = state.mapRegistry[state.roomId]; if (!entry) return;
     const pwd = document.getElementById('ownerPwdInput').value.trim(), isPriv = document.getElementById('ownerPrivateToggle').checked;
     if (isPriv && !pwd) { showToast('パスワードを入力してください'); return; }
-    registerMapEntry({ ...entry, isPrivate: isPriv, roomPwd: pwd }); showToast('公開設定とパスワードを保存しました');
+    registerMapEntry({ ...entry, isPrivate: isPriv, roomPwd: isPriv ? pwd : '' });
+    if (isPriv) markRoomUnlocked(entry.id);
+    showToast('公開設定とパスワードを保存しました');
   });
 
-on('editMapCancelBtn', 'onclick', () => { document.getElementById('editMapModal')?.classList.add('hidden'); state.editingMapId = null; });
+  // エリア設定編集モーダル（名前・メモ・ID）
+  on('editMapCancelBtn', 'onclick', () => { document.getElementById('editMapModal')?.classList.add('hidden'); state.editingMapId = null; });
   on('editMapSaveBtn', 'onclick', async () => {
     const oldId = state.editingMapId, orig = state.mapRegistry[oldId];
     if (!orig) return;
@@ -1034,77 +1041,33 @@ on('editMapCancelBtn', 'onclick', () => { document.getElementById('editMapModal'
     }
   });
 
-  // 管理者（作成者限定）モーダル
-  let masterAuthed = false;
-  const getMasterPwd = () => state.mapRegistry['nanriku-main']?.masterPwd || 'admin';
-
-  const populateMasterAreaForm = (targetId) => {
-    const sel = document.getElementById('masterAreaSelect');
-    const entries = Object.values(state.mapRegistry);
-    sel.innerHTML = entries.map(m => `<option value="${esc(m.id)}">${esc(m.title || m.id)}${m.isPrivate ? ' 🔒' : ''}</option>`).join('');
-    const pickId = state.mapRegistry[targetId] ? targetId : state.roomId;
-    sel.value = pickId;
-    const m = state.mapRegistry[pickId];
-    document.getElementById('masterPrivateCheck').checked = !!m?.isPrivate;
-    document.getElementById('masterPwdInput').value = m?.roomPwd || '';
-    document.getElementById('masterPwdRow').style.display = m?.isPrivate ? '' : 'none';
-  };
-
+  // 左端「パスワード」ボタンのモーダル（入室中のエリアに対して誰でも変更可能）
   on('openMasterAdminBtn', 'onclick', () => {
-    document.getElementById('masterAuthError').classList.add('hidden');
-    document.getElementById('masterAuthInput').value = '';
-    document.getElementById('masterAuthBox').classList.toggle('hidden', masterAuthed);
-    document.getElementById('masterPanelBox').classList.toggle('hidden', !masterAuthed);
-    if (masterAuthed) populateMasterAreaForm(state.roomId);
+    const m = state.mapRegistry[state.roomId];
+    if (!m) return;
+    document.getElementById('masterCurrentAreaName').textContent = m.title || m.id;
+    document.getElementById('masterPrivateCheck').checked = !!m.isPrivate;
+    document.getElementById('masterPwdInput').value = m.roomPwd || '';
+    document.getElementById('masterPwdRow').style.display = m.isPrivate ? '' : 'none';
     document.getElementById('masterAdminModal').classList.remove('hidden');
-    if (!masterAuthed) setTimeout(() => document.getElementById('masterAuthInput').focus(), 50);
   });
   on('masterAdminCloseBtn', 'onclick', () => document.getElementById('masterAdminModal')?.classList.add('hidden'));
-
-  const submitMasterAuth = () => {
-    if (document.getElementById('masterAuthInput').value === getMasterPwd()) {
-      masterAuthed = true;
-      document.getElementById('masterAuthBox').classList.add('hidden');
-      document.getElementById('masterPanelBox').classList.remove('hidden');
-      populateMasterAreaForm(state.roomId);
-    } else {
-      document.getElementById('masterAuthError').classList.remove('hidden');
-    }
-  };
-  on('masterAuthSubmitBtn', 'onclick', submitMasterAuth);
-  on('masterAuthInput', 'onkeydown', e => { if (e.key === 'Enter') submitMasterAuth(); });
-
-  on('masterAreaSelect', 'onchange', e => {
-    const m = state.mapRegistry[e.target.value];
-    document.getElementById('masterPrivateCheck').checked = !!m?.isPrivate;
-    document.getElementById('masterPwdInput').value = m?.roomPwd || '';
-    document.getElementById('masterPwdRow').style.display = m?.isPrivate ? '' : 'none';
-  });
   on('masterPrivateCheck', 'onchange', e => {
     document.getElementById('masterPwdRow').style.display = e.target.checked ? '' : 'none';
   });
-
   on('masterSaveAreaBtn', 'onclick', () => {
-    const id = document.getElementById('masterAreaSelect').value;
-    const orig = state.mapRegistry[id];
+    const orig = state.mapRegistry[state.roomId];
     if (!orig) return;
     const isPrivate = document.getElementById('masterPrivateCheck').checked;
     const roomPwd = document.getElementById('masterPwdInput').value.trim();
     if (isPrivate && !roomPwd) { showToast('非公開にする場合はパスワードを入力してください'); return; }
     registerMapEntry({ ...orig, isPrivate, roomPwd: isPrivate ? roomPwd : '' });
-    populateMasterAreaForm(id);
-    showToast(`「${orig.title || id}」の公開・パスワード設定を保存しました`);
+    if (isPrivate) markRoomUnlocked(orig.id);
+    document.getElementById('masterAdminModal').classList.add('hidden');
+    showToast(`「${orig.title || orig.id}」の公開・パスワード設定を保存しました`);
   });
 
-  on('masterSaveCodeBtn', 'onclick', () => {
-    const nextCode = document.getElementById('masterNewCodeInput').value.trim();
-    if (!nextCode) { showToast('新しい管理者パスワードを入力してください'); return; }
-    const main = state.mapRegistry['nanriku-main'] || { id: 'nanriku-main', title: '南陸・メイン', desc: '初期エリア', createdAt: 0, isPrivate: false, roomPwd: '', ownerUid: '' };
-    registerMapEntry({ ...main, masterPwd: nextCode });
-    document.getElementById('masterNewCodeInput').value = '';
-    showToast('管理者パスワードを変更しました');
-  });
-
+  // 非公開エリア入室モーダル
   on('roomLockCancelBtn', 'onclick', () => { document.getElementById('roomLockModal')?.classList.add('hidden'); state.pendingLockRoomId = null; if (state.roomId !== 'nanriku-main') subscribeRoom('nanriku-main'); });
   const submitRoomLockPwd = () => {
     const entry = state.mapRegistry[state.pendingLockRoomId]; if (!entry) return;
@@ -1145,13 +1108,13 @@ on('editMapCancelBtn', 'onclick', () => { document.getElementById('editMapModal'
 
   on('tabPropsBtn', 'onclick', () => {
     document.getElementById('panelProps').classList.remove('hidden'); document.getElementById('panelLayers').classList.add('hidden');
-    document.getElementById('tabPropsBtn').className = 'flex-1 py-2 text-xs font-bold text-indigo-700 border-b-2 border-indigo-600 bg-white';
-    document.getElementById('tabLayersBtn').className = 'flex-1 py-2 text-xs font-semibold text-slate-500 hover:text-slate-700';
+    document.getElementById('tabPropsBtn').className = 'flex-1 py-2 px-1 text-[11px] sm:text-xs font-bold text-indigo-700 border-b-2 border-indigo-600 bg-white truncate';
+    document.getElementById('tabLayersBtn').className = 'flex-1 py-2 px-1 text-[11px] sm:text-xs font-semibold text-slate-500 hover:text-slate-700 truncate';
   });
   on('tabLayersBtn', 'onclick', () => {
     document.getElementById('panelLayers').classList.remove('hidden'); document.getElementById('panelProps').classList.add('hidden');
-    document.getElementById('tabLayersBtn').className = 'flex-1 py-2 text-xs font-bold text-indigo-700 border-b-2 border-indigo-600 bg-white';
-    document.getElementById('tabPropsBtn').className = 'flex-1 py-2 text-xs font-semibold text-slate-500 hover:text-slate-700';
+    document.getElementById('tabLayersBtn').className = 'flex-1 py-2 px-1 text-[11px] sm:text-xs font-bold text-indigo-700 border-b-2 border-indigo-600 bg-white truncate';
+    document.getElementById('tabPropsBtn').className = 'flex-1 py-2 px-1 text-[11px] sm:text-xs font-semibold text-slate-500 hover:text-slate-700 truncate';
   });
   on('toggleRightPanelBtn', 'onclick', openMobilePanel);
   on('closeRightPanelBtn', 'onclick', closeMobilePanel);
