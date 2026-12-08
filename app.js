@@ -14,6 +14,12 @@ const CUSTOM_FIREBASE_CONFIG = {
 };
 
 const MAPPLE_BG = '#faf9f5';
+const DEFAULT_LAYER_ORDER = ['baseimage', 'terrain', 'river', 'boundary', 'road', 'rail', 'station', 'symbol', 'text'];
+const LAYER_LABELS = {
+  baseimage: '下絵画像', terrain: '地形ポリゴン', river: '河川', boundary: '行政界・等高線',
+  road: '道路', rail: '鉄道・路面電車', station: '駅', symbol: '地図記号・標識', text: '文字・地名'
+};
+
 const urlParams = new URLSearchParams(location.search);
 const initialRoomId = (urlParams.get('map') || 'nanriku-main').replace(/[^a-zA-Z0-9_-]/g, '') || 'nanriku-main';
 
@@ -48,11 +54,12 @@ const state = {
   isAdmin: false, adminPwd: 'admin',
   snapEnabled: true, lodEnabled: true, dragBaseMode: false,
   layers: { baseimage: true, terrain: true, river: true, boundary: true, road: true, rail: true, station: true, symbol: true, text: true },
+  layerOrder: [...DEFAULT_LAYER_ORDER],
   items: {}, baseImages: [], selectedBaseId: null, selectedId: null,
   drawingPoints: [], mouseWorld: { x: 0, y: 0 }, showHoverPreview: false, snapTarget: null, symbolCat: 'すべて',
   syncDetail: '接続確認中...',
   draft: {
-    rail: { name: '路線', color: '#1e293b', width: 5, jnr: true, doubleLine: false, dash: '', curved: true, showLabel: false, labelSize: 11, labelPosPct: 50, lod: 'wide' },
+    rail: { name: '路線', color: '#1e293b', width: 5, jnr: true, doubleLine: false, tramTriple: false, dash: '', curved: true, showLabel: false, labelSize: 11, labelPosPct: 50, lod: 'wide' },
     station: { name: '駅', style: 'box', labelPos: 'right', major: true, color: '#1e293b', vertical: false, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, fontSize: 11, badges: [], lod: 'wide' },
     road: { name: '道路', roadType: 'expressway', color: '#2da46e', borderColor: '#166534', width: 7, curved: true, showLabel: false, labelSize: 10, labelPosPct: 50, lod: 'wide' },
     symbol: { symbolId: 'map_pin', name: '市役所', labelPos: 'right', color: '#ea4335', size: 1.1, fontSize: 12, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, lod: 'mid' },
@@ -100,6 +107,79 @@ function setSyncStatus(colorClass, detail) {
   const dot = document.getElementById('syncDot');
   if (dot) dot.className = `w-2.5 h-2.5 rounded-full ${colorClass} shrink-0`;
   state.syncDetail = detail;
+}
+
+// ==================== レイヤー上下並び替え ====================
+function normalizeLayerOrder(order) {
+  const valid = Array.isArray(order) ? order.filter(id => DEFAULT_LAYER_ORDER.includes(id)) : [];
+  DEFAULT_LAYER_ORDER.forEach(id => { if (!valid.includes(id)) valid.push(id); });
+  return valid;
+}
+
+function applyLayerOrder() {
+  state.layerOrder = normalizeLayerOrder(state.layerOrder);
+  const draftEl = document.getElementById('layer-draft');
+  if (!viewportEl || !draftEl) return;
+  state.layerOrder.forEach(id => {
+    const g = document.getElementById(`layer-${id}`);
+    if (g) viewportEl.insertBefore(g, draftEl);
+  });
+}
+
+let layerOrderContainer = null;
+function renderLayerOrderUI() {
+  if (!layerOrderContainer) {
+    const firstToggle = document.querySelector('.layer-toggle');
+    if (!firstToggle) return;
+    const grid = firstToggle.closest('.grid');
+    if (!grid) return;
+    const gridToggle = document.getElementById('gridToggle');
+    const gridLabel = gridToggle ? gridToggle.closest('label') : null;
+    layerOrderContainer = document.createElement('div');
+    layerOrderContainer.className = 'space-y-1';
+    grid.parentNode.insertBefore(layerOrderContainer, grid);
+    if (gridLabel) {
+      gridLabel.className = 'flex items-center gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer mt-1.5';
+      grid.parentNode.insertBefore(gridLabel, grid);
+    }
+    grid.remove();
+  }
+
+  // 上に表示されるほど手前（SVGの後ろ側）になるように逆順で一覧化
+  const topToBottom = [...state.layerOrder].reverse();
+  layerOrderContainer.innerHTML = `<div class="text-[10px] text-slate-400 mb-1">▲で手前（上）へ／▼で奥（下）へ移動</div>`;
+  topToBottom.forEach((id, dispIdx) => {
+    const row = document.createElement('div');
+    row.className = 'flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200';
+    row.innerHTML = `
+      <label class="flex items-center gap-1.5 flex-1 min-w-0 cursor-pointer">
+        <input type="checkbox" class="dyn-layer-toggle accent-indigo-600" data-layer="${id}" ${state.layers[id] ? 'checked' : ''}/>
+        <span class="truncate font-medium ${id === 'baseimage' ? 'text-indigo-700 font-bold' : 'text-slate-700'}">${LAYER_LABELS[id] || id}</span>
+      </label>
+      <div class="flex items-center gap-0.5 shrink-0">
+        <button type="button" class="lyr-up px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-indigo-50 text-[10px] font-bold ${dispIdx === 0 ? 'opacity-30 pointer-events-none' : ''}" title="手前（上）へ">▲</button>
+        <button type="button" class="lyr-dn px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-indigo-50 text-[10px] font-bold ${dispIdx === topToBottom.length - 1 ? 'opacity-30 pointer-events-none' : ''}" title="奥（下）へ">▼</button>
+      </div>`;
+    row.querySelector('.dyn-layer-toggle').onchange = e => {
+      state.layers[id] = e.target.checked;
+      renderAll();
+    };
+    row.querySelector('.lyr-up').onclick = () => {
+      const idx = state.layerOrder.indexOf(id);
+      if (idx < state.layerOrder.length - 1) {
+        [state.layerOrder[idx], state.layerOrder[idx + 1]] = [state.layerOrder[idx + 1], state.layerOrder[idx]];
+        applyLayerOrder(); renderLayerOrderUI(); saveMeta();
+      }
+    };
+    row.querySelector('.lyr-dn').onclick = () => {
+      const idx = state.layerOrder.indexOf(id);
+      if (idx > 0) {
+        [state.layerOrder[idx], state.layerOrder[idx - 1]] = [state.layerOrder[idx - 1], state.layerOrder[idx]];
+        applyLayerOrder(); renderLayerOrderUI(); saveMeta();
+      }
+    };
+    layerOrderContainer.appendChild(row);
+  });
 }
 
 // ==================== スマホ下パネル（ぴょこっと表示＆高さ切替） ====================
@@ -303,7 +383,7 @@ function renderLineLabelSection(prefix, obj) {
         <span>線沿いに名称を表示</span>
       </label>
       <div id="${prefix}_lblBox" class="${obj.showLabel?'':'hidden'} grid grid-cols-2 gap-1.5 pt-1">
-        <label class="block"><span class="text-slate-500 text-[10px]">文字サイズ (<span id="${prefix}_ls_v">${obj.labelSize||11}</span>px)</span><input id="${prefix}_labelSize" type="range" min="8" max="24" value="${obj.labelSize||11}" class="w-full accent-indigo-600"/></label>
+        <label class="block"><span class="text-slate-500 text-[10px]">文字サイズ (<span id="${prefix}_ls_v">${obj.labelSize||11}</span>px)</span><input id="${prefix}_labelSize" type="range" min="6" max="36" value="${obj.labelSize||11}" class="w-full accent-indigo-600"/></label>
         <label class="block"><span class="text-slate-500 text-[10px]">位置 (<span id="${prefix}_lp_v">${obj.labelPosPct||50}</span>%)</span><input id="${prefix}_labelPosPct" type="range" min="10" max="90" value="${obj.labelPosPct||50}" class="w-full accent-indigo-600"/></label>
       </div>
     </div>`;
@@ -431,7 +511,7 @@ function findSnapPoint(worldPt, excludeId = null, tight = false) {
 const localKey = () => `fantasymap_v9_${state.roomId}`;
 const registryLocalKey = 'fantasymap_v9_registry';
 
-function saveLocal() { try { localStorage.setItem(localKey(), JSON.stringify({ items: state.items, baseImages: state.baseImages, adminPwd: state.adminPwd })); } catch (e) {} }
+function saveLocal() { try { localStorage.setItem(localKey(), JSON.stringify({ items: state.items, baseImages: state.baseImages, adminPwd: state.adminPwd, layerOrder: state.layerOrder })); } catch (e) {} }
 function loadLocal() {
   try {
     const raw = localStorage.getItem(localKey()); if (!raw) return;
@@ -439,6 +519,7 @@ function loadLocal() {
     if (data.items) state.items = data.items;
     if (Array.isArray(data.baseImages)) state.baseImages = data.baseImages;
     if (data.adminPwd) state.adminPwd = data.adminPwd;
+    if (Array.isArray(data.layerOrder)) state.layerOrder = normalizeLayerOrder(data.layerOrder);
   } catch (e) {}
 }
 function saveRegistryLocal() { try { localStorage.setItem(registryLocalKey, JSON.stringify(state.mapRegistry)); } catch (e) {} }
@@ -494,13 +575,13 @@ function subscribeRoom(roomId) {
   if (unsubItems) unsubItems();
   if (unsubMeta) unsubMeta();
   state.roomId = roomId; touchRecentRoom(roomId);
-  state.items = {}; state.baseImages = [];
+  state.items = {}; state.baseImages = []; state.layerOrder = [...DEFAULT_LAYER_ORDER];
   state.selectedId = null; state.selectedVertexIdx = null; state.selectedBaseId = null; state.pointMoveUnlocked = false;
   if (state.drawingPoints.length) cancelDrawing();
   if (!state.mapRegistry[roomId]) registerMapEntry({ id: roomId, title: roomId, desc: '', createdAt: Date.now(), isPrivate: false, roomPwd: '', ownerUid: state.myUid });
   updateCurrentMapHeader(); updateSelectionBars();
 
-  if (!fbOnline || !db) { loadLocal(); renderAll(); renderBaseImageList(); renderRightPanel(); return; }
+  if (!fbOnline || !db) { loadLocal(); applyLayerOrder(); renderLayerOrderUI(); renderAll(); renderBaseImageList(); renderRightPanel(); return; }
 
   setSyncStatus('bg-emerald-400', `オンライン同期中（エリアID: ${roomId}）`);
   unsubItems = onSnapshot(collection(db, 'rooms', roomId, 'items'), snap => {
@@ -515,8 +596,9 @@ function subscribeRoom(roomId) {
       const d = snap.data();
       if (Array.isArray(d.baseImages)) state.baseImages = d.baseImages;
       if (d.adminPwd) state.adminPwd = d.adminPwd;
-    } else state.baseImages = [];
-    renderBaseImages(); renderBaseImageList();
+      if (Array.isArray(d.layerOrder)) state.layerOrder = normalizeLayerOrder(d.layerOrder);
+    } else { state.baseImages = []; state.layerOrder = [...DEFAULT_LAYER_ORDER]; }
+    applyLayerOrder(); renderLayerOrderUI(); renderBaseImages(); renderBaseImageList();
   });
 }
 
@@ -538,7 +620,7 @@ async function deleteItemsBatch(ids) {
 }
 function saveMeta() {
   saveLocal();
-  if (fbOnline && db) setDoc(doc(db, 'rooms', state.roomId, 'meta', 'config'), { baseImages: state.baseImages, adminPwd: state.adminPwd }, { merge: true }).catch(() => {});
+  if (fbOnline && db) setDoc(doc(db, 'rooms', state.roomId, 'meta', 'config'), { baseImages: state.baseImages, adminPwd: state.adminPwd, layerOrder: state.layerOrder }, { merge: true }).catch(() => {});
 }
 
 // ==================== 選択中バー制御 ====================
@@ -695,7 +777,7 @@ function mergeOverlappingTerrains(targetItem) {
   }
 }
 
-// ==================== 描画エンジン（ドラッグ時DOM直書き高速化） ====================
+// ==================== 描画エンジン ====================
 function getStationBadges(it) {
   if (Array.isArray(it.badges)) return it.badges;
   if (it.code && it.badgeShape && it.badgeShape !== 'none') return [{ code: it.code, shape: it.badgeShape, color: it.badgeColor || it.color || '#0284c7' }];
@@ -818,12 +900,13 @@ function renderRoads() {
   const defs = createSvg('defs'), gB = createSvg('g'), gF = createSvg('g'), gL = createSvg('g'), gH = createSvg('g');
   Object.values(state.items).filter(it => it.type === 'road').forEach(it => {
     const d = buildPathD(it.points, it.curved), isSel = it.id === state.selectedId, lod = it.lod || 'wide';
-    const visStyle = isLodVisible(lod) ? '' : 'display:none;';
-    gB.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.borderColor||'#334155'), 'stroke-width': (it.width||6) + (isSel ? 5 : 2.6), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-    gF.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: it.color||'#f59e0b', 'stroke-width': it.width||6, 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
+    const w = it.width || 6, visStyle = isLodVisible(lod) ? '' : 'display:none;';
+    const borderAdd = w < 2 ? 1.2 : 2.6;
+    gB.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.borderColor||'#334155'), 'stroke-width': w + (isSel ? 4.5 : borderAdd), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
+    gF.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: it.color||'#f59e0b', 'stroke-width': w, 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
     if (it.roadType === 'expressway') gF.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width':1.2, 'stroke-dasharray':'6 6', opacity:0.85 }));
     appendTextPath(defs, gL, it, d, 3.5, '#1e293b', visStyle, lod);
-    gH.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.vertexMode === 'shift' ? 'move' : 'pointer'}` }));
+    gH.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, w + 16), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.vertexMode === 'shift' ? 'move' : 'pointer'}` }));
   });
   g.append(defs, gB, gF, gL, gH);
 }
@@ -835,16 +918,31 @@ function renderRails() {
   Object.values(state.items).filter(it => it.type === 'rail').forEach(it => {
     const d = buildPathD(it.points, it.curved), w = it.width || 5, isSel = it.id === state.selectedId, lod = it.lod || 'wide';
     const visStyle = isLodVisible(lod) ? '' : 'display:none;';
-    if (!it.dash) {
-      gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#6366f1') : '#ffffff', 'stroke-width': w + (isSel ? 6 : 3), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-    } else if (isSel) {
-      gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: state.vertexMode === 'shift' ? '#0284c7' : '#6366f1', 'stroke-width': w + 5, opacity: 0.45 }));
+    const col = it.color || '#1e293b';
+
+    if (it.tramTriple) {
+      // 路面鉄道（細・太・細の3本線）
+      const outerW = w * 2.2, gapW = w * 1.45, centerW = w * 0.78;
+      if (isSel) {
+        gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: state.vertexMode === 'shift' ? '#0284c7' : '#6366f1', 'stroke-width': outerW + 5, opacity: 0.45, 'stroke-linecap':'butt', 'stroke-linejoin':'round' }));
+      }
+      gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': outerW, 'stroke-linecap':'butt', 'stroke-linejoin':'round' }));
+      gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: '#ffffff', 'stroke-width': gapW, 'stroke-linecap':'butt', 'stroke-linejoin':'round' }));
+      gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': centerW, 'stroke-linecap':'butt', 'stroke-linejoin':'round' }));
+    } else {
+      const isRoundDash = it.dash === '14 5 14 5 1.5 5 1.5 5 1.5 5';
+      if (!it.dash) {
+        gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#6366f1') : '#ffffff', 'stroke-width': w + (isSel ? 6 : 3), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
+      } else if (isSel) {
+        gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: state.vertexMode === 'shift' ? '#0284c7' : '#6366f1', 'stroke-width': w + 5, opacity: 0.45 }));
+      }
+      gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': w, 'stroke-dasharray': it.dash || '', 'stroke-linecap': isRoundDash ? 'round' : (it.dash ? 'butt' : 'round'), 'stroke-linejoin':'round' }));
+      if (!it.dash && it.jnr) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(1.5, w - 2.2), 'stroke-dasharray': `${w * 2.2} ${w * 2.2}` }));
+      else if (!it.dash && it.doubleLine) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(1.2, w * 0.38) }));
     }
-    gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: it.color||'#1e293b', 'stroke-width': w, 'stroke-dasharray': it.dash || '', 'stroke-linecap': it.dash ? 'butt' : 'round', 'stroke-linejoin':'round' }));
-    if (!it.dash && it.jnr) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(1.8, w - 2.2), 'stroke-dasharray': `${w * 2.2} ${w * 2.2}` }));
-    else if (!it.dash && it.doubleLine) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(1.4, w * 0.38) }));
-    appendTextPath(defs, gL, it, d, -(w * 0.6 + 5), it.color || '#1e293b', visStyle, lod);
-    gHit.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, w + 16), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.vertexMode === 'shift' ? 'move' : 'pointer'}` }));
+
+    appendTextPath(defs, gL, it, d, -(w * 0.8 + 5), col, visStyle, lod);
+    gHit.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, w * 2 + 14), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.vertexMode === 'shift' ? 'move' : 'pointer'}` }));
   });
   g.append(defs, gHalo, gMain, gL, gHit);
 }
@@ -992,7 +1090,7 @@ function renderLayer(type) {
   });
 }
 
-　function renderDraftLayer() {
+function renderDraftLayer() {
   const g = document.getElementById('layer-draft');
   g.setAttribute('pointer-events', 'none');
   g.innerHTML = '';
@@ -1023,14 +1121,13 @@ function renderLayer(type) {
       if (np && np.dist < 32 / z) g.appendChild(createSvg('circle', { cx: np.x, cy: np.y, r: 7 / z, fill: 'rgba(16,185,129,0.35)', stroke: '#059669', 'stroke-width': 2 / z, 'pointer-events': 'none' }));
     }
 
-    // カーブ傾きモードのときだけベジェハンドルを表示
     if (state.vertexMode === 'curve' && sel.curved && state.selectedVertexIdx !== null && pts[state.selectedVertexIdx]) {
       const idx = state.selectedVertexIdx, p = pts[idx];
       const { hIn, hOut } = getEffectiveHandles(pts, idx, isPoly);
       const drawHandle = (kind, h) => {
         const hx = p.x + h.x, hy = p.y + h.y, sz = 10 / z;
         g.appendChild(createSvg('line', { 'data-bh-line': kind, x1: p.x, y1: p.y, x2: hx, y2: hy, stroke: '#f97316', 'stroke-width': 2 / z, 'stroke-dasharray': `${4/z} ${2.5/z}`, 'pointer-events': 'none' }));
-        const hg = createSvg('g', { class: 'bezier-handle', 'data-item-id': sel.id, 'data-vertex-index': idx, 'data-handle-kind': kind, style: 'cursor:grab' });
+        const hg = createSvg('g', { class: 'bezier-handle', 'data-item-id': sel.id, 'data-vertex-index': idx, 'data-handle-kind': kind });
         hg.appendChild(createSvg('circle', { 'data-bh-hit': kind, cx: hx, cy: hy, r: 22 / z, fill: 'transparent' }));
         hg.appendChild(createSvg('rect', { 'data-bh-rect': kind, x: hx - sz/2, y: hy - sz/2, width: sz, height: sz, rx: 2/z, fill: '#fff7ed', stroke: '#ea580c', 'stroke-width': 2.4 / z }));
         g.appendChild(hg);
@@ -1043,7 +1140,7 @@ function renderLayer(type) {
       const isSelV = (state.vertexMode === 'move' || state.vertexMode === 'curve') && state.selectedVertexIdx === i;
       const isDelMode = state.vertexMode === 'delete';
       const isCurveMode = state.vertexMode === 'curve';
-      const vg = createSvg('g', { class: 'vertex-handle', 'data-item-id': sel.id, 'data-vertex-index': i, style: isDelMode || isCurveMode ? 'cursor:pointer' : 'cursor:move' });
+      const vg = createSvg('g', { class: 'vertex-handle', 'data-item-id': sel.id, 'data-vertex-index': i });
       vg.appendChild(createSvg('circle', { 'data-v-circle': i, cx: p.x, cy: p.y, r: 22 / z, fill: 'transparent' }));
       vg.appendChild(createSvg('circle', { 'data-v-circle': i, cx: p.x, cy: p.y, r: (isSelV ? 8.5 : 7) / z, fill: isDelMode ? '#ffe4e6' : (isSelV ? (isCurveMode ? '#f97316' : '#4f46e5') : '#ffffff'), stroke: isDelMode ? '#e11d48' : (isSelV ? '#ffffff' : '#2563eb'), 'stroke-width': 2.4 / z }));
       if (isDelMode) {
@@ -1213,8 +1310,8 @@ function renderRightPanel() {
         <ul class="list-disc pl-4 space-y-1 text-[11px]">
           <li><b>頂点を移動</b>：線を選ぶと丸（○）が出るので、そのままドラッグして動かせます</li>
           <li><b>カーブ傾き</b>：上の「カーブ傾き」ボタンに切り替えるとオレンジの□で曲がりを調整できます</li>
-          <li><b>自動選択</b>：作成ツール中でも置いた駅・線・文字を押すと選択編集になります</li>
-          <li><b>鉄道・バスの破線</b>：鉄道ツールのプリセットまたは「線種・破線パターン」から選択可</li>
+          <li><b>路面電車</b>：鉄道ツールに「路面鉄道（3本線）」と「路面電車（長長点々）」を追加済み</li>
+          <li><b>レイヤー順変更</b>：「レイヤー・画像保存」タブの▲▼で下絵や道路の上下を切り替えられます</li>
         </ul>
       </div>`;
     return;
@@ -1227,32 +1324,39 @@ function renderRightPanel() {
   bindDraftEditorEvents(state.tool);
 }
 
+function renderRailDashOptions(curDash) {
+  return `
+    <option value="" ${!curDash?'selected':''}>実線</option>
+    <option value="14 5 14 5 1.5 5 1.5 5 1.5 5" ${curDash==='14 5 14 5 1.5 5 1.5 5 1.5 5'?'selected':''}>路面電車（長長・点々々）</option>
+    <option value="10 6" ${curDash==='10 6'?'selected':''}>標準破線（地下鉄・地下区間）</option>
+    <option value="5 5" ${curDash==='5 5'?'selected':''}>細かい破線（バス路線）</option>
+    <option value="16 8" ${curDash==='16 8'?'selected':''}>長い破線</option>
+    <option value="2 5" ${curDash==='2 5'?'selected':''}>点線風</option>`;
+}
+
 function renderDraftEditorHTML(tool) {
   const d = state.draft[tool];
   if (tool === 'rail') return `
-    <div class="font-bold text-slate-800">鉄道・地下鉄・バス路線</div>
+    <div class="font-bold text-slate-800">鉄道・路面電車・バス路線</div>
     <div class="grid grid-cols-2 gap-1.5">
       <button class="rail-preset py-1 rounded border bg-slate-50 font-semibold" data-p="jnr">JR・国鉄</button>
       <button class="rail-preset py-1 rounded border bg-sky-50 text-sky-900 font-semibold" data-p="shinkansen">新幹線</button>
       <button class="rail-preset py-1 rounded border bg-rose-50 text-rose-900 font-semibold" data-p="private">私鉄</button>
       <button class="rail-preset py-1 rounded border bg-indigo-50 text-indigo-900 font-semibold" data-p="subway">地下鉄（破線）</button>
+      <button class="rail-preset py-1 rounded border bg-amber-50 text-amber-900 font-semibold" data-p="tram_triple">路面鉄道（3本線）</button>
+      <button class="rail-preset py-1 rounded border bg-amber-50 text-amber-900 font-semibold" data-p="tram_dash">路面電車（長長点々）</button>
       <button class="rail-preset py-1 rounded border bg-slate-100 text-slate-700 font-semibold" data-p="tunnel">地下・トンネル区間</button>
       <button class="rail-preset py-1 rounded border bg-pink-50 text-pink-800 font-semibold" data-p="bus">バス路線（ピンク破線）</button>
     </div>
     <label class="block"><span class="text-slate-500">路線名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '路線カラー', d.color)}
-    <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="2" max="12" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
+    <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="1" max="16" step="0.5" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
     <label class="block"><span class="text-slate-500">線種・破線パターン</span>
-      <select id="d_dash" class="w-full mt-0.5 px-2 py-1 border rounded-lg bg-white text-[11px]">
-        <option value="" ${!d.dash?'selected':''}>実線</option>
-        <option value="10 6" ${d.dash==='10 6'?'selected':''}>標準破線（地下鉄・地下区間）</option>
-        <option value="5 5" ${d.dash==='5 5'?'selected':''}>細かい破線（バス路線）</option>
-        <option value="16 8" ${d.dash==='16 8'?'selected':''}>長い破線</option>
-        <option value="2 5" ${d.dash==='2 5'?'selected':''}>点線風</option>
-      </select>
+      <select id="d_dash" class="w-full mt-0.5 px-2 py-1 border rounded-lg bg-white text-[11px]">${renderRailDashOptions(d.dash)}</select>
     </label>
     ${renderLineLabelSection('d', d)}
     ${renderLodSelect('d_lod', d.lod)}
+    <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="d_tramTriple" type="checkbox" ${d.tramTriple?'checked':''} class="accent-indigo-600"/><span>路面鉄道（細・太・細の3本線）</span></label>
     <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="d_jnr" type="checkbox" ${d.jnr?'checked':''} class="accent-indigo-600"/><span>JR白黒模様（実線時）</span></label>
     <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="d_double" type="checkbox" ${d.doubleLine?'checked':''} class="accent-indigo-600"/><span>二重線（実線時）</span></label>
     <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1262,7 +1366,7 @@ function renderDraftEditorHTML(tool) {
     <label class="block"><span class="text-slate-500">駅名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderBadgeListEditor('d', d.badges)}
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('d_fontId', d.fontId)}</label>
-    <label class="block"><span class="text-slate-500">大きさ (<span id="d_st_fs_v">${d.fontSize||11}</span>px)</span><input id="d_st_fs" type="range" min="7" max="36" value="${d.fontSize||11}" class="w-full mt-1 accent-indigo-600"/></label>
+    <label class="block"><span class="text-slate-500">大きさ (<span id="d_st_fs_v">${d.fontSize||11}</span>px)</span><input id="d_st_fs" type="range" min="6" max="48" value="${d.fontSize||11}" class="w-full mt-1 accent-indigo-600"/></label>
     <div class="grid grid-cols-3 gap-1">${['box','circle','square'].map(s => `<button class="st-style py-1.5 rounded border ${d.style===s?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-s="${s}">${{box:'長方形枠',circle:'●＋文字',square:'□＋文字'}[s]}</button>`).join('')}</div>
     <div class="grid grid-cols-2 gap-1.5">
       <button id="d_st_horiz" class="py-1 rounded border font-semibold ${!d.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">横書き</button>
@@ -1281,11 +1385,12 @@ function renderDraftEditorHTML(tool) {
       <button class="road-preset py-1 rounded border bg-rose-50 text-rose-900 font-semibold" data-p="national">国道</button>
       <button class="road-preset py-1 rounded border bg-amber-50 text-amber-900 font-semibold" data-p="pref">主要地方道</button>
       <button class="road-preset py-1 rounded border bg-slate-50 font-semibold" data-p="local">一般道</button>
+      <button class="road-preset col-span-2 py-1 rounded border bg-slate-50 text-slate-600 font-semibold" data-p="alley">路地・細街路（1px）</button>
     </div>
     <label class="block"><span class="text-slate-500">道路名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '中身の色', d.color)}
     ${renderColorControl('d_border', '縁の色', d.borderColor)}
-    <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="2" max="14" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
+    <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="0.5" max="20" step="0.5" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
     ${renderLineLabelSection('d', d)}
     ${renderLodSelect('d_lod', d.lod)}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1300,26 +1405,29 @@ function renderDraftEditorHTML(tool) {
       <div class="grid grid-cols-4 gap-1">${['right','left','top','bottom'].map(p => `<button class="sym-pos py-1 rounded border ${d.labelPos===p?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-p="${p}">${{right:'右',left:'左',top:'上',bottom:'下'}[p]}</button>`).join('')}</div>` : ''}
       ${renderColorControl('d_color', '色', d.color)}
       <div class="grid grid-cols-2 gap-2">
-        <label class="block"><span class="text-slate-500">サイズ (<span id="d_size_v">${Math.round(d.size*100)}</span>%)</span><input id="d_size" type="range" min="0.6" max="2.5" step="0.1" value="${d.size}" class="w-full mt-1 accent-indigo-600"/></label>
+        <label class="block"><span class="text-slate-500">サイズ (<span id="d_size_v">${Math.round(d.size*100)}</span>%)</span><input id="d_size" type="range" min="0.5" max="3" step="0.1" value="${d.size}" class="w-full mt-1 accent-indigo-600"/></label>
         <label class="block"><span class="text-slate-500">向き (<span id="d_rot_v">${d.rotate||0}</span>°)</span><input id="d_rotate" type="range" min="-180" max="180" value="${d.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
       </div>
-      ${!isSign ? `<label class="block"><span class="text-slate-500">文字サイズ (<span id="d_fs_v">${d.fontSize}</span>px)</span><input id="d_fontSize" type="range" min="8" max="36" value="${d.fontSize}" class="w-full mt-1 accent-indigo-600"/></label>` : ''}
+      ${!isSign ? `<label class="block"><span class="text-slate-500">文字サイズ (<span id="d_fs_v">${d.fontSize}</span>px)</span><input id="d_fontSize" type="range" min="6" max="48" value="${d.fontSize}" class="w-full mt-1 accent-indigo-600"/></label>` : ''}
       ${renderLodSelect('d_lod', d.lod)}`;
   }
 
   if (tool === 'text') return `
-    <div class="font-bold text-slate-800">文字を配置</div>
+    <div class="font-bold text-slate-800">文字を配置（自治体名・広域地名対応）</div>
     <label class="block"><span class="text-slate-500">文字内容</span><input id="d_text" value="${esc(d.text)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('d_fontId', d.fontId)}</label>
     ${renderColorControl('d_color', '文字色', d.color)}
-    <label class="block"><span class="text-slate-500">サイズ (<span id="d_size_v">${d.size}</span>px)</span><input id="d_size" type="range" min="9" max="48" value="${d.size}" class="w-full mt-1 accent-indigo-600"/></label>
+    <div class="block">
+      <div class="flex items-center justify-between text-slate-500"><span>サイズ（6〜160px）</span><input id="d_size_num" type="number" min="6" max="300" value="${d.size}" class="w-16 px-1.5 py-0.5 border rounded text-right font-mono text-[11px] bg-white"/></div>
+      <input id="d_size" type="range" min="6" max="160" value="${Math.min(160, d.size)}" class="w-full mt-1 accent-indigo-600"/>
+    </div>
     <div class="flex gap-1.5">
       <button id="d_bold" class="flex-1 py-1.5 rounded border font-bold ${d.bold?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">B 太字</button>
       <button id="d_italic" class="flex-1 py-1.5 rounded border italic ${d.italic?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">I 斜体</button>
       <button id="d_halo" class="flex-1 py-1.5 rounded border ${d.halo?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">白フチ</button>
     </div>
     <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">字間 (<span id="d_sp_v">${d.spacing}</span>px)</span><input id="d_spacing" type="range" min="0" max="20" value="${d.spacing}" class="w-full mt-1 accent-indigo-600"/></label>
+      <label class="block"><span class="text-slate-500">字間 (<span id="d_sp_v">${d.spacing}</span>px)</span><input id="d_spacing" type="range" min="0" max="40" value="${d.spacing}" class="w-full mt-1 accent-indigo-600"/></label>
       <label class="block"><span class="text-slate-500">角度 (<span id="d_rot_v">${d.rotate}</span>°)</span><input id="d_rotate" type="range" min="-90" max="90" value="${d.rotate}" class="w-full mt-1 accent-indigo-600"/></label>
     </div>
     ${renderLodSelect('d_lod', d.lod)}`;
@@ -1333,7 +1441,7 @@ function renderDraftEditorHTML(tool) {
     </div>
     <label class="block"><span class="text-slate-500">名称・標高数値</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '線の色', d.color)}
-    <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>)</span><input id="d_width" type="range" min="0.8" max="10" step="0.2" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
+    <label class="block"><span class="text-slate-500">太さ (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="0.5" max="12" step="0.5" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
     <select id="d_dash" class="w-full px-2 py-1.5 border rounded-lg bg-white">
       <option value="" ${d.dash===''?'selected':''}>実線</option><option value="8 5" ${d.dash==='8 5'?'selected':''}>破線</option>
       <option value="8 4 2 4" ${d.dash==='8 4 2 4'?'selected':''}>一点鎖線</option><option value="12 4 2 4 2 4" ${d.dash==='12 4 2 4 2 4'?'selected':''}>二点鎖線</option>
@@ -1355,7 +1463,7 @@ function renderDraftEditorHTML(tool) {
     <div class="font-bold text-indigo-800">【管理者】河川を引く</div>
     <label class="block"><span class="text-slate-500">河川名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '川の色', d.color)}
-    <label class="block"><span class="text-slate-500">川幅 (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="2" max="24" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
+    <label class="block"><span class="text-slate-500">川幅 (<span id="d_width_v">${d.width}</span>px)</span><input id="d_width" type="range" min="1" max="40" step="0.5" value="${d.width}" class="w-full mt-1 accent-indigo-600"/></label>
     ${renderLineLabelSection('d', d)}
     ${renderLodSelect('d_lod', d.lod)}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1370,21 +1478,24 @@ function bindDraftEditorEvents(tool) {
   if (tool === 'rail') {
     document.querySelectorAll('.rail-preset').forEach(b => b.onclick = () => {
       const m = {
-        jnr:{color:'#1e293b',width:5,jnr:true,doubleLine:false,dash:'',lod:'wide'},
-        shinkansen:{color:'#0284c7',width:7,jnr:true,doubleLine:false,dash:'',lod:'wide'},
-        private:{color:'#dc2626',width:4,jnr:false,doubleLine:false,dash:'',lod:'wide'},
-        subway:{color:'#2563eb',width:4,jnr:false,doubleLine:false,dash:'10 6',lod:'mid'},
-        tunnel:{color:'#475569',width:4.5,jnr:false,doubleLine:false,dash:'8 6',lod:'mid'},
-        bus:{name:'バス路線',color:'#ec4899',width:3,jnr:false,doubleLine:false,dash:'5 5',lod:'detail'}
+        jnr:{color:'#1e293b',width:5,jnr:true,doubleLine:false,tramTriple:false,dash:'',lod:'wide'},
+        shinkansen:{color:'#0284c7',width:7,jnr:true,doubleLine:false,tramTriple:false,dash:'',lod:'wide'},
+        private:{color:'#dc2626',width:4,jnr:false,doubleLine:false,tramTriple:false,dash:'',lod:'wide'},
+        subway:{color:'#2563eb',width:4,jnr:false,doubleLine:false,tramTriple:false,dash:'10 6',lod:'mid'},
+        tram_triple:{name:'路面鉄道',color:'#64748b',width:3.5,jnr:false,doubleLine:false,tramTriple:true,dash:'',lod:'mid'},
+        tram_dash:{name:'路面電車',color:'#1e293b',width:3.5,jnr:false,doubleLine:false,tramTriple:false,dash:'14 5 14 5 1.5 5 1.5 5 1.5 5',lod:'mid'},
+        tunnel:{color:'#475569',width:4.5,jnr:false,doubleLine:false,tramTriple:false,dash:'8 6',lod:'mid'},
+        bus:{name:'バス路線',color:'#ec4899',width:3,jnr:false,doubleLine:false,tramTriple:false,dash:'5 5',lod:'detail'}
       };
       Object.assign(d, m[b.dataset.p]); renderRightPanel();
     });
     byId('d_name').oninput = e => d.name = e.target.value;
     bindColorControl('d_color', c => d.color = c);
     byId('d_width').oninput = e => { d.width = +e.target.value; byId('d_width_v').textContent = d.width; };
-    byId('d_dash').onchange = e => { d.dash = e.target.value; if (d.dash) { d.jnr = false; d.doubleLine = false; renderRightPanel(); } };
-    byId('d_jnr').onchange = e => { d.jnr = e.target.checked; if (d.jnr) { d.dash = ''; renderRightPanel(); } };
-    byId('d_double').onchange = e => { d.doubleLine = e.target.checked; if (d.doubleLine) { d.dash = ''; renderRightPanel(); } };
+    byId('d_dash').onchange = e => { d.dash = e.target.value; if (d.dash) { d.jnr = false; d.doubleLine = false; d.tramTriple = false; renderRightPanel(); } };
+    byId('d_tramTriple').onchange = e => { d.tramTriple = e.target.checked; if (d.tramTriple) { d.dash = ''; d.jnr = false; d.doubleLine = false; renderRightPanel(); } };
+    byId('d_jnr').onchange = e => { d.jnr = e.target.checked; if (d.jnr) { d.dash = ''; d.tramTriple = false; renderRightPanel(); } };
+    byId('d_double').onchange = e => { d.doubleLine = e.target.checked; if (d.doubleLine) { d.dash = ''; d.tramTriple = false; renderRightPanel(); } };
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   } else if (tool === 'station') {
     byId('d_name').oninput = e => d.name = e.target.value;
@@ -1404,7 +1515,8 @@ function bindDraftEditorEvents(tool) {
         expressway:{roadType:'expressway',color:'#2da46e',borderColor:'#166534',width:7,lod:'wide'},
         national:{roadType:'national',color:'#e86a58',borderColor:'#b93829',width:5.5,lod:'wide'},
         pref:{roadType:'pref',color:'#f7d154',borderColor:'#c2911b',width:4.5,lod:'mid'},
-        local:{roadType:'local',color:'#ffffff',borderColor:'#94a3b8',width:3.5,lod:'detail'}
+        local:{roadType:'local',color:'#ffffff',borderColor:'#94a3b8',width:3,lod:'detail'},
+        alley:{roadType:'local',color:'#ffffff',borderColor:'#cbd5e1',width:1,lod:'detail'}
       };
       Object.assign(d, m[b.dataset.p]); renderRightPanel();
     });
@@ -1434,7 +1546,8 @@ function bindDraftEditorEvents(tool) {
     byId('d_text').oninput = e => d.text = e.target.value;
     byId('d_fontId').onchange = e => d.fontId = e.target.value;
     bindColorControl('d_color', c => d.color = c);
-    byId('d_size').oninput = e => { d.size = +e.target.value; byId('d_size_v').textContent = d.size; };
+    byId('d_size').oninput = e => { d.size = +e.target.value; byId('d_size_num').value = d.size; };
+    byId('d_size_num').oninput = e => { const v = Math.max(6, Math.min(300, +e.target.value || 16)); d.size = v; byId('d_size').value = Math.min(160, v); };
     byId('d_bold').onclick = () => { d.bold = !d.bold; renderRightPanel(); };
     byId('d_italic').onclick = () => { d.italic = !d.italic; renderRightPanel(); };
     byId('d_halo').onclick = () => { d.halo = !d.halo; renderRightPanel(); };
@@ -1473,18 +1586,13 @@ function renderSelectedEditorHTML(it) {
   if (it.type === 'rail') body = `
     <label class="block"><span class="text-slate-500">路線名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '路線カラー', it.color||'#1e293b')}
-    <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||5}</span>px)</span><input id="s_width" type="range" min="2" max="12" value="${it.width||5}" class="w-full mt-1 accent-indigo-600"/></label>
+    <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||5}</span>px)</span><input id="s_width" type="range" min="1" max="16" step="0.5" value="${it.width||5}" class="w-full mt-1 accent-indigo-600"/></label>
     <label class="block"><span class="text-slate-500">線種・破線パターン</span>
-      <select id="s_dash" class="w-full mt-0.5 px-2 py-1 border rounded-lg bg-white text-[11px]">
-        <option value="" ${!it.dash?'selected':''}>実線</option>
-        <option value="10 6" ${it.dash==='10 6'?'selected':''}>標準破線（地下鉄・地下区間）</option>
-        <option value="5 5" ${it.dash==='5 5'?'selected':''}>細かい破線（バス路線）</option>
-        <option value="16 8" ${it.dash==='16 8'?'selected':''}>長い破線</option>
-        <option value="2 5" ${it.dash==='2 5'?'selected':''}>点線風</option>
-      </select>
+      <select id="s_dash" class="w-full mt-0.5 px-2 py-1 border rounded-lg bg-white text-[11px]">${renderRailDashOptions(it.dash)}</select>
     </label>
     ${renderLineLabelSection('s', it)}
     ${renderLodSelect('s_lod', it.lod||'wide')}
+    <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="s_tramTriple" type="checkbox" ${it.tramTriple?'checked':''} class="accent-indigo-600"/><span>路面鉄道（細・太・細の3本線）</span></label>
     <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="s_jnr" type="checkbox" ${it.jnr?'checked':''} class="accent-indigo-600"/><span>JR白黒模様（実線時）</span></label>
     <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="s_double" type="checkbox" ${it.doubleLine?'checked':''} class="accent-indigo-600"/><span>二重線（実線時）</span></label>
     <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1494,7 +1602,7 @@ function renderSelectedEditorHTML(it) {
       <label class="block"><span class="text-slate-500">駅名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
       ${renderBadgeListEditor('s', badges)}
       <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('s_fontId', it.fontId)}</label>
-      <label class="block"><span class="text-slate-500">大きさ (<span id="s_st_fs_v">${it.fontSize||11}</span>px)</span><input id="s_st_fs" type="range" min="7" max="36" value="${it.fontSize||11}" class="w-full mt-1 accent-indigo-600"/></label>
+      <label class="block"><span class="text-slate-500">大きさ (<span id="s_st_fs_v">${it.fontSize||11}</span>px)</span><input id="s_st_fs" type="range" min="6" max="48" value="${it.fontSize||11}" class="w-full mt-1 accent-indigo-600"/></label>
       <div class="grid grid-cols-3 gap-1">${['box','circle','square'].map(s => `<button class="s-st-style py-1.5 rounded border ${it.style===s?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-s="${s}">${{box:'長方形枠',circle:'●＋文字',square:'□＋文字'}[s]}</button>`).join('')}</div>
       <div class="grid grid-cols-2 gap-1.5">
         <button id="s_st_horiz" class="py-1 rounded border font-semibold ${!it.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">横書き</button>
@@ -1509,7 +1617,7 @@ function renderSelectedEditorHTML(it) {
     <label class="block"><span class="text-slate-500">道路名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '中身の色', it.color||'#f59e0b')}
     ${renderColorControl('s_border', '縁の色', it.borderColor||'#334155')}
-    <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||6}</span>px)</span><input id="s_width" type="range" min="2" max="14" value="${it.width||6}" class="w-full mt-1 accent-indigo-600"/></label>
+    <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||6}</span>px)</span><input id="s_width" type="range" min="0.5" max="20" step="0.5" value="${it.width||6}" class="w-full mt-1 accent-indigo-600"/></label>
     ${renderLineLabelSection('s', it)}
     ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1522,30 +1630,33 @@ function renderSelectedEditorHTML(it) {
       <div class="grid grid-cols-4 gap-1">${['right','left','top','bottom'].map(p => `<button class="s-sym-pos py-1 rounded border ${(it.labelPos||'right')===p?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-p="${p}">${{right:'右',left:'左',top:'上',bottom:'下'}[p]}</button>`).join('')}</div>` : ''}
       ${renderColorControl('s_color', '色', it.color||'#1e293b')}
       <div class="grid grid-cols-2 gap-2">
-        <label class="block"><span class="text-slate-500">サイズ (<span id="s_size_v">${Math.round((it.size||1)*100)}</span>%)</span><input id="s_size" type="range" min="0.6" max="2.5" step="0.1" value="${it.size||1}" class="w-full mt-1 accent-indigo-600"/></label>
+        <label class="block"><span class="text-slate-500">サイズ (<span id="s_size_v">${Math.round((it.size||1)*100)}</span>%)</span><input id="s_size" type="range" min="0.5" max="3" step="0.1" value="${it.size||1}" class="w-full mt-1 accent-indigo-600"/></label>
         <label class="block"><span class="text-slate-500">向き (<span id="s_rot_v">${it.rotate||0}</span>°)</span><input id="s_rotate" type="range" min="-180" max="180" value="${it.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
       </div>
-      ${!isSign ? `<label class="block"><span class="text-slate-500">文字サイズ (<span id="s_fs_v">${it.fontSize||12}</span>px)</span><input id="s_fontSize" type="range" min="8" max="36" value="${it.fontSize||12}" class="w-full mt-1 accent-indigo-600"/></label>` : ''}
+      ${!isSign ? `<label class="block"><span class="text-slate-500">文字サイズ (<span id="s_fs_v">${it.fontSize||12}</span>px)</span><input id="s_fontSize" type="range" min="6" max="48" value="${it.fontSize||12}" class="w-full mt-1 accent-indigo-600"/></label>` : ''}
       ${renderLodSelect('s_lod', it.lod||'mid')}`;
   } else if (it.type === 'text') body = `
     <label class="block"><span class="text-slate-500">文字内容</span><input id="s_text" value="${esc(it.text)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('s_fontId', it.fontId)}</label>
     ${renderColorControl('s_color', '文字色', it.color||'#1e293b')}
-    <label class="block"><span class="text-slate-500">サイズ (<span id="s_size_v">${it.size||16}</span>px)</span><input id="s_size" type="range" min="9" max="48" value="${it.size||16}" class="w-full mt-1 accent-indigo-600"/></label>
+    <div class="block">
+      <div class="flex items-center justify-between text-slate-500"><span>サイズ（6〜160px）</span><input id="s_size_num" type="number" min="6" max="300" value="${it.size||16}" class="w-16 px-1.5 py-0.5 border rounded text-right font-mono text-[11px] bg-white"/></div>
+      <input id="s_size" type="range" min="6" max="160" value="${Math.min(160, it.size||16)}" class="w-full mt-1 accent-indigo-600"/>
+    </div>
     <div class="flex gap-1.5">
       <button id="s_bold" class="flex-1 py-1.5 rounded border font-bold ${it.bold?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">B 太字</button>
       <button id="s_italic" class="flex-1 py-1.5 rounded border italic ${it.italic?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">I 斜体</button>
       <button id="s_halo" class="flex-1 py-1.5 rounded border ${it.halo!==false?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">白フチ</button>
     </div>
     <div class="grid grid-cols-2 gap-2">
-      <label class="block"><span class="text-slate-500">字間 (<span id="s_sp_v">${it.spacing||0}</span>px)</span><input id="s_spacing" type="range" min="0" max="20" value="${it.spacing||0}" class="w-full mt-1 accent-indigo-600"/></label>
+      <label class="block"><span class="text-slate-500">字間 (<span id="s_sp_v">${it.spacing||0}</span>px)</span><input id="s_spacing" type="range" min="0" max="40" value="${it.spacing||0}" class="w-full mt-1 accent-indigo-600"/></label>
       <label class="block"><span class="text-slate-500">角度 (<span id="s_rot_v">${it.rotate||0}</span>°)</span><input id="s_rotate" type="range" min="-90" max="90" value="${it.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
     </div>
     ${renderLodSelect('s_lod', it.lod||'wide')}`;
   else if (it.type === 'boundary') body = `
     <label class="block"><span class="text-slate-500">名称・標高数値</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '線の色', it.color||'#94a3b8')}
-    <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||2.5}</span>)</span><input id="s_width" type="range" min="0.8" max="10" step="0.2" value="${it.width||2.5}" class="w-full mt-1 accent-indigo-600"/></label>
+    <label class="block"><span class="text-slate-500">太さ (<span id="s_width_v">${it.width||2.5}</span>px)</span><input id="s_width" type="range" min="0.5" max="12" step="0.5" value="${it.width||2.5}" class="w-full mt-1 accent-indigo-600"/></label>
     <select id="s_dash" class="w-full px-2 py-1.5 border rounded-lg bg-white">
       <option value="" ${(it.dash||'')===''?'selected':''}>実線</option><option value="8 5" ${it.dash==='8 5'?'selected':''}>破線</option>
       <option value="8 4 2 4" ${it.dash==='8 4 2 4'?'selected':''}>一点鎖線</option><option value="12 4 2 4 2 4" ${it.dash==='12 4 2 4 2 4'?'selected':''}>二点鎖線</option>
@@ -1563,7 +1674,7 @@ function renderSelectedEditorHTML(it) {
   else if (it.type === 'river') body = `
     <label class="block"><span class="text-slate-500">河川名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '川の色', it.color||'#7cc7ed')}
-    <label class="block"><span class="text-slate-500">川幅 (<span id="s_width_v">${it.width||6}</span>)</span><input id="s_width" type="range" min="2" max="24" value="${it.width||6}" class="w-full mt-1 accent-indigo-600"/></label>
+    <label class="block"><span class="text-slate-500">川幅 (<span id="s_width_v">${it.width||6}</span>px)</span><input id="s_width" type="range" min="1" max="40" step="0.5" value="${it.width||6}" class="w-full mt-1 accent-indigo-600"/></label>
     ${renderLineLabelSection('s', it)}
     ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1591,9 +1702,10 @@ function bindSelectedEditorEvents(it) {
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
     byId('s_width').oninput = e => { const v = +e.target.value; byId('s_width_v').textContent = v; patch({ width: v }); };
-    byId('s_dash').onchange = e => { const v = e.target.value; patch(v ? { dash: v, jnr: false, doubleLine: false } : { dash: '' }); renderRightPanel(); };
-    byId('s_jnr').onchange = e => { patch(e.target.checked ? { jnr: true, dash: '' } : { jnr: false }); renderRightPanel(); };
-    byId('s_double').onchange = e => { patch(e.target.checked ? { doubleLine: true, dash: '' } : { doubleLine: false }); renderRightPanel(); };
+    byId('s_dash').onchange = e => { const v = e.target.value; patch(v ? { dash: v, jnr: false, doubleLine: false, tramTriple: false } : { dash: '' }); renderRightPanel(); };
+    byId('s_tramTriple').onchange = e => { patch(e.target.checked ? { tramTriple: true, dash: '', jnr: false, doubleLine: false } : { tramTriple: false }); renderRightPanel(); };
+    byId('s_jnr').onchange = e => { patch(e.target.checked ? { jnr: true, dash: '', tramTriple: false } : { jnr: false }); renderRightPanel(); };
+    byId('s_double').onchange = e => { patch(e.target.checked ? { doubleLine: true, dash: '', tramTriple: false } : { doubleLine: false }); renderRightPanel(); };
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
   } else if (it.type === 'station') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
@@ -1628,7 +1740,8 @@ function bindSelectedEditorEvents(it) {
     byId('s_text').oninput = e => patch({ text: e.target.value });
     byId('s_fontId').onchange = e => patch({ fontId: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
-    byId('s_size').oninput = e => { const v = +e.target.value; byId('s_size_v').textContent = v; patch({ size: v }); };
+    byId('s_size').oninput = e => { const v = +e.target.value; byId('s_size_num').value = v; patch({ size: v }); };
+    byId('s_size_num').oninput = e => { const v = Math.max(6, Math.min(300, +e.target.value || 16)); byId('s_size').value = Math.min(160, v); patch({ size: v }); };
     byId('s_bold').onclick = () => { patch({ bold: !state.items[it.id].bold }); renderRightPanel(); };
     byId('s_italic').onclick = () => { patch({ italic: !state.items[it.id].italic }); renderRightPanel(); };
     byId('s_halo').onclick = () => { patch({ halo: state.items[it.id].halo === false }); renderRightPanel(); };
@@ -1745,16 +1858,13 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
     const sel = state.items[state.selectedId];
     const isLineEditable = sel && Array.isArray(sel.points) && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin || sel.terrainType === 'district');
 
-    // 1. 線全体の移動モード
     if (isLineEditable && state.vertexMode === 'shift') { startLineShiftDrag(sel, world); return; }
 
-    // 2. 駅・記号・文字の移動ONモード
     if (sel && ['station', 'symbol', 'text'].includes(sel.type) && state.pointMoveUnlocked) {
       draggingItem = { id: sel.id, kind: 'point', startX: world.x, startY: world.y, origX: sel.x, origY: sel.y, moved: false };
       return;
     }
 
-    // 3. 頂点の追加・削除モード
     if (isLineEditable && (state.vertexMode === 'add' || state.vertexMode === 'delete')) {
       let nearIdx = -1, nearDist = Infinity;
       sel.points.forEach((p, i) => { const d = Math.hypot(world.x - p.x, world.y - p.y); if (d < nearDist) { nearDist = d; nearIdx = i; } });
@@ -1769,7 +1879,6 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
       }
     }
 
-    // 4. 頂点を移動モード（傾きハンドルには一切邪魔されず、頂点・端点だけを確実に掴む）
     if (isLineEditable && state.vertexMode === 'move') {
       let nearIdx = -1, nearDist = Infinity;
       sel.points.forEach((p, i) => {
@@ -1784,7 +1893,6 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
       }
     }
 
-    // 5. カーブ傾きモード（オレンジの□ハンドルだけドラッグ、他の頂点タップは選択切替のみ）
     if (isLineEditable && state.vertexMode === 'curve' && sel.curved) {
       if (state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
         const idx = state.selectedVertexIdx, p = sel.points[idx], isPoly = sel.type === 'terrain';
@@ -1976,7 +2084,7 @@ svgEl.addEventListener('touchend', e => {
       else if (['station', 'symbol', 'text'].includes(state.tool)) placePointToolItem(clientToWorld(x, y));
       else if (['rail', 'road', 'boundary', 'river', 'terrain'].includes(state.tool)) placeDrawingVertex(clientToWorld(x, y));
     }
-touchTapCandidate = null; handlePointerUp();
+    touchTapCandidate = null; handlePointerUp();
   }
 });
 
@@ -2105,7 +2213,7 @@ function loadSample() {
     { id:'smp_ter1', sample:true, type:'terrain', terrainType:'plain', curved:true, lod:'wide', points:[{x:-120,y:-80},{x:220,y:-100},{x:280,y:160},{x:-80,y:190}], rings:[[{x:-120,y:-80},{x:220,y:-100},{x:280,y:160},{x:-80,y:190}]] },
     { id:'smp_riv1', sample:true, type:'river', name:'河川', color:'#7cc7ed', width:8, curved:true, showLabel:true, labelSize:11, labelPosPct:50, lod:'wide', points:[{x:-150,y:-140},{x:40,y:-20},{x:160,y:110},{x:320,y:240}] },
     { id:'smp_road1', sample:true, type:'road', name:'道路', roadType:'expressway', color:'#2da46e', borderColor:'#166534', width:7, curved:true, showLabel:false, lod:'wide', points:[{x:-100,y:120},{x:120,y:80},{x:380,y:90}] },
-    { id:'smp_rail1', sample:true, type:'rail', name:'路線', color:'#1e293b', width:5, jnr:true, doubleLine:false, dash:'', curved:true, showLabel:true, labelSize:11, labelPosPct:65, lod:'wide', points:[{x:-110,y:30},{x:60,y:10},{x:220,y:40},{x:430,y:10}] },
+    { id:'smp_rail1', sample:true, type:'rail', name:'路線', color:'#1e293b', width:5, jnr:true, doubleLine:false, tramTriple:false, dash:'', curved:true, showLabel:true, labelSize:11, labelPosPct:65, lod:'wide', points:[{x:-110,y:30},{x:60,y:10},{x:220,y:40},{x:430,y:10}] },
     { id:'smp_st1', sample:true, type:'station', name:'駅', style:'box', major:true, color:'#1e293b', vertical:false, rotate:0, fontId:'hiragino_kaku', fontWeight:600, fontSize:11, badges:[{code:'JC01',shape:'square',color:'#0284c7'},{code:'M12',shape:'circle',color:'#dc2626'}], lod:'wide', x:60, y:10 },
     { id:'smp_sym1', sample:true, type:'symbol', symbolId:'map_pin', name:'市役所', labelPos:'right', color:'#ea4335', size:1.2, fontSize:13, rotate:0, fontId:'hiragino_kaku', fontWeight:600, lod:'mid', x:95, y:-25 },
     { id:'smp_txt1', sample:true, type:'text', text:'地名', size:14, color:'#334155', bold:true, italic:false, halo:true, spacing:4, rotate:0, fontId:'hiragino_kaku', lod:'wide', x:180, y:135 }
@@ -2115,7 +2223,7 @@ function loadSample() {
 
 function exportJson() {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify({ roomId: state.roomId, items: state.items, baseImages: state.baseImages }, null, 2)], { type: 'application/json' }));
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({ roomId: state.roomId, items: state.items, baseImages: state.baseImages, layerOrder: state.layerOrder }, null, 2)], { type: 'application/json' }));
   a.download = `${state.roomId}_backup.json`; a.click();
 }
 function importJsonFile(file) {
@@ -2125,7 +2233,9 @@ function importJsonFile(file) {
     try {
       const data = JSON.parse(r.result);
       if (data.items) Object.values(data.items).forEach(saveItem);
-      if (Array.isArray(data.baseImages)) { state.baseImages = data.baseImages; saveMeta(); renderBaseImages(); renderBaseImageList(); }
+      if (Array.isArray(data.baseImages)) state.baseImages = data.baseImages;
+      if (Array.isArray(data.layerOrder)) state.layerOrder = normalizeLayerOrder(data.layerOrder);
+      saveMeta(); applyLayerOrder(); renderLayerOrderUI(); renderBaseImages(); renderBaseImageList();
       showToast('復元しました');
     } catch (e) { showToast('読み込み失敗'); }
   };
@@ -2181,7 +2291,6 @@ on('closeRightPanelBtn', 'onclick', closeMobilePanel);
 const expBtn = ensureExpandButton();
 if (expBtn) expBtn.onclick = () => { mobilePanelExpanded = !mobilePanelExpanded; applyMobilePanelHeight(); };
 
-document.querySelectorAll('.layer-toggle').forEach(cb => cb.onchange = e => { state.layers[e.target.dataset.layer] = e.target.checked; renderAll(); });
 on('gridToggle', 'onchange', e => document.getElementById('gridRect').style.display = e.target.checked ? '' : 'none');
 on('lodToggle', 'onchange', e => { state.lodEnabled = e.target.checked; updateLodVisibility(); });
 
@@ -2263,4 +2372,4 @@ window.addEventListener('keyup', e => {
   if (e.key === 'Shift') shiftPressed = false;
 });
 
-applyMobilePanelHeight(); updateViewport(); applyAdminUI(); renderRightPanel(); initFirebase();
+applyLayerOrder(); renderLayerOrderUI(); applyMobilePanelHeight(); updateViewport(); applyAdminUI(); renderRightPanel(); initFirebase();
