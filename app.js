@@ -1730,26 +1730,39 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
       }
     }
 
-    // ベジェハンドルの掴み判定（座標距離で広めに判定）
-    if (isLineEditable && state.vertexMode === 'move' && sel.curved && state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
-      const idx = state.selectedVertexIdx, p = sel.points[idx], isPoly = sel.type === 'terrain';
-      const { hIn, hOut } = getEffectiveHandles(sel.points, idx, isPoly);
-      const hThresh = 28 / state.zoom;
-      if ((isPoly || idx > 0) && Math.hypot(world.x - (p.x + hIn.x), world.y - (p.y + hIn.y)) < hThresh) {
-        draggingHandle = { id: sel.id, index: idx, kind: 'hIn' }; return;
-      }
-      if ((isPoly || idx < sel.points.length - 1) && Math.hypot(world.x - (p.x + hOut.x), world.y - (p.y + hOut.y)) < hThresh) {
-        draggingHandle = { id: sel.id, index: idx, kind: 'hOut' }; return;
-      }
-    }
-
-    // 頂点の掴み判定（スマホでも掴みやすい広めの距離）
+// 頂点・端点とベジェハンドルの掴み判定（頂点・端点の真上は常に頂点移動を優先）
     if (isLineEditable && state.vertexMode === 'move') {
       let nearIdx = -1, nearDist = Infinity;
-      sel.points.forEach((p, i) => { const d = Math.hypot(world.x - p.x, world.y - p.y); if (d < nearDist) { nearDist = d; nearIdx = i; } });
-      if (nearDist < 42 / state.zoom) {
-        state.selectedVertexIdx = nearIdx; draggingVertex = { id: sel.id, index: nearIdx };
-        updateSelectionBars(); renderDraftLayer(); return;
+      sel.points.forEach((p, i) => {
+        const d = Math.hypot(world.x - p.x, world.y - p.y);
+        if (d < nearDist) { nearDist = d; nearIdx = i; }
+      });
+
+      let nearHandleKind = null, nearHandleDist = Infinity;
+      if (sel.curved && state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
+        const idx = state.selectedVertexIdx, p = sel.points[idx], isPoly = sel.type === 'terrain';
+        const { hIn, hOut } = getEffectiveHandles(sel.points, idx, isPoly);
+        const hThresh = 28 / state.zoom;
+        if (isPoly || idx > 0) {
+          const dIn = Math.hypot(world.x - (p.x + hIn.x), world.y - (p.y + hIn.y));
+          if (dIn < hThresh && dIn < nearHandleDist) { nearHandleDist = dIn; nearHandleKind = 'hIn'; }
+        }
+        if (isPoly || idx < sel.points.length - 1) {
+          const dOut = Math.hypot(world.x - (p.x + hOut.x), world.y - (p.y + hOut.y));
+          if (dOut < hThresh && dOut < nearHandleDist) { nearHandleDist = dOut; nearHandleKind = 'hOut'; }
+        }
+      }
+
+      if (nearHandleKind && nearDist >= 16 / state.zoom && nearHandleDist + (6 / state.zoom) < nearDist) {
+        draggingHandle = { id: sel.id, index: state.selectedVertexIdx, kind: nearHandleKind };
+        return;
+      }
+
+      if (nearIdx !== -1 && nearDist < 42 / state.zoom) {
+        state.selectedVertexIdx = nearIdx;
+        draggingVertex = { id: sel.id, index: nearIdx };
+        updateSelectionBars(); renderDraftLayer();
+        return;
       }
     }
 
