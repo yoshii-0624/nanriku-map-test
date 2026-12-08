@@ -157,7 +157,7 @@ export function updateSelectionBars() {
   if (isLineEditable) {
     if (!sel.curved && state.vertexMode === 'curve') state.vertexMode = 'move';
     vBar.classList.remove('hidden');
-    const cls = (active, activeCls) => `px-2 py-1 rounded-lg font-bold text-[11px] transition ${active ? activeCls : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`;
+    const cls = (active, activeCls) => `shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition ${active ? activeCls : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`;
     document.getElementById('vModeMoveBtn').className  = cls(state.vertexMode === 'move',   'bg-indigo-600 text-white shadow');
     const curveBtn = document.getElementById('vModeCurveBtn');
     if (curveBtn) {
