@@ -295,4 +295,148 @@ export function renderLayer(type) {
       sg.appendChild(createSvg('circle', { cx:0, cy: isPin ? -10 * sc : 0, r: Math.max(16, 13 * sc), fill:'transparent' }));
       g.appendChild(sg);
     } else if (type === 'text') {
-      const tg = createSvg('g', { transform: `translate(${it.x}, ${it.y}) rotate(${it.rotate || 0})`, 'data-point-id': it.id, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style
+      const tg = createSvg('g', { transform: `translate(${it.x}, ${it.y}) rotate(${it.rotate || 0})`, 'data-point-id': it.id, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:pointer` });
+      const inner = createSvg('g', { transform: it.italic ? 'skewX(-12)' : '' }), ff = getFontFamily(it.fontId);
+      const txtStr = it.text || 'テキスト', sz = it.size || 16, boxW = getEffectiveTextBoxWidth(it), boxH = sz + 14, align = it.align || 'center';
+      let txX = 0, anchor = 'middle';
+      if (align === 'left') { txX = -boxW / 2 + 4; anchor = 'start'; } else if (align === 'right') { txX = boxW / 2 - 4; anchor = 'end'; }
+      const useHalo = it.halo !== false && (it.haloWidth ?? 4) > 0;
+      const haloStyle = useHalo ? `paint-order:stroke fill;stroke:${it.haloColor || '#ffffff'};stroke-width:${it.haloWidth ?? 4}px;stroke-linejoin:round;stroke-linecap:round;` : '';
+      const txAttrs = { x: txX, y: 0, 'text-anchor': anchor, 'dominant-baseline': 'central', 'font-size': sz, 'font-weight': it.bold ? 700 : 400, 'font-style': it.italic ? 'italic' : 'normal', fill: it.color || '#1e293b', style: `font-family:${ff};${haloStyle}` };
+      if (align === 'justify' && txtStr.length >= 2) { txAttrs.textLength = Math.max(20, boxW - 8); txAttrs.lengthAdjust = 'spacing'; }
+      else txAttrs['letter-spacing'] = `${it.spacing || 0}px`;
+      const tx = createSvg('text', txAttrs); tx.textContent = txtStr; inner.appendChild(tx); tg.appendChild(inner);
+      tg.appendChild(createSvg('rect', { x: -boxW / 2, y: -boxH / 2, width: boxW, height: boxH, rx: 4, fill: isSel ? 'rgba(79,70,229,0.06)' : 'transparent', stroke: isSel ? selCol : 'none', 'stroke-width': 1.5, 'stroke-dasharray': isSel ? '4 2' : '' }));
+      if (isSel && state.selectedIds.length === 1) {
+        const hs = 9 / state.zoom;
+        ['left', 'right'].forEach(side => {
+          const hx = side === 'left' ? -boxW / 2 : boxW / 2;
+          tg.appendChild(createSvg('rect', { x: hx - hs / 2, y: -hs / 2, width: hs, height: hs, rx: 1.5 / state.zoom, fill: '#10b981', stroke: '#ffffff', 'stroke-width': 1.8 / state.zoom, 'pointer-events': 'none' }));
+        });
+      }
+      g.appendChild(tg);
+    }
+  });
+}
+
+export function renderDraftLayer() {
+  const g = document.getElementById('layer-draft');
+  g.setAttribute('pointer-events', 'none');
+  g.innerHTML = '';
+
+  if (state.drawingPoints.length > 0) {
+    const isPoly = state.tool === 'terrain', curved = state.draft[state.tool]?.curved ?? true, z = state.zoom;
+    if (state.drawingPoints.length >= 2) g.appendChild(createSvg('path', { d: buildPathD(state.drawingPoints, curved, isPoly), fill: isPoly ? 'rgba(79,70,229,0.18)' : 'none', stroke: '#4f46e5', 'stroke-width': 3 / z, 'pointer-events': 'none' }));
+    if (state.showHoverPreview) {
+      const lastPt = state.drawingPoints[state.drawingPoints.length - 1], nextPt = state.snapTarget || state.mouseWorld;
+      g.appendChild(createSvg('line', { x1: lastPt.x, y1: lastPt.y, x2: nextPt.x, y2: nextPt.y, stroke: '#818cf8', 'stroke-width': 1.8 / z, 'stroke-dasharray': `${5 / z} ${4 / z}`, 'pointer-events': 'none' }));
+    }
+    const lastIdx = state.drawingPoints.length - 1;
+    state.drawingPoints.forEach((p, idx) => {
+      const isEnd = idx === lastIdx;
+      g.appendChild(createSvg('circle', { cx: p.x, cy: p.y, r: (isEnd ? 6.5 : 4.5) / z, fill: isEnd ? '#f97316' : (idx === 0 ? '#10b981' : '#ffffff'), stroke: isEnd ? '#ffffff' : '#4f46e5', 'stroke-width': 2 / z, 'pointer-events': 'none' }));
+    });
+  }
+
+  const sel = state.items[state.selectedId];
+  if (state.tool === 'select' && state.selectedIds.length === 1 && sel && Array.isArray(sel.points) && sel.points.length >= 2) {
+    if (state.vertexMode === 'shift') return;
+    const pts = sel.points, isPoly = sel.type === 'terrain', z = state.zoom;
+    if (state.vertexMode === 'add') {
+      const np = findNearestOnItem(sel, state.mouseWorld);
+      if (np && np.dist < 32 / z) g.appendChild(createSvg('circle', { cx: np.x, cy: np.y, r: 7 / z, fill: 'rgba(16,185,129,0.35)', stroke: '#059669', 'stroke-width': 2 / z, 'pointer-events': 'none' }));
+    }
+    if (state.vertexMode === 'curve' && sel.curved && state.selectedVertexIdx !== null && pts[state.selectedVertexIdx]) {
+      const idx = state.selectedVertexIdx, p = pts[idx], { hIn, hOut } = getEffectiveHandles(pts, idx, isPoly);
+      const drawHandle = (kind, h) => {
+        const hx = p.x + h.x, hy = p.y + h.y, sz = 10 / z;
+        g.appendChild(createSvg('line', { 'data-bh-line': kind, x1: p.x, y1: p.y, x2: hx, y2: hy, stroke: '#f97316', 'stroke-width': 2 / z, 'stroke-dasharray': `${4/z} ${2.5/z}`, 'pointer-events': 'none' }));
+        const hg = createSvg('g', { class: 'bezier-handle', 'data-item-id': sel.id, 'data-vertex-index': idx, 'data-handle-kind': kind });
+        hg.appendChild(createSvg('circle', { 'data-bh-hit': kind, cx: hx, cy: hy, r: 22 / z, fill: 'transparent' }));
+        hg.appendChild(createSvg('rect', { 'data-bh-rect': kind, x: hx - sz/2, y: hy - sz/2, width: sz, height: sz, rx: 2/z, fill: '#fff7ed', stroke: '#ea580c', 'stroke-width': 2.4 / z }));
+        g.appendChild(hg);
+      };
+      if (isPoly || idx > 0) drawHandle('hIn', hIn);
+      if (isPoly || idx < pts.length - 1) drawHandle('hOut', hOut);
+    }
+    pts.forEach((p, i) => {
+      const isSelV = (state.vertexMode === 'move' || state.vertexMode === 'curve') && state.selectedVertexIdx === i;
+      const isDelMode = state.vertexMode === 'delete', isCurveMode = state.vertexMode === 'curve';
+      const vg = createSvg('g', { class: 'vertex-handle', 'data-item-id': sel.id, 'data-vertex-index': i });
+      vg.appendChild(createSvg('circle', { 'data-v-circle': i, cx: p.x, cy: p.y, r: 22 / z, fill: 'transparent' }));
+      vg.appendChild(createSvg('circle', { 'data-v-circle': i, cx: p.x, cy: p.y, r: (isSelV ? 8.5 : 7) / z, fill: isDelMode ? '#ffe4e6' : (isSelV ? (isCurveMode ? '#f97316' : '#4f46e5') : '#ffffff'), stroke: isDelMode ? '#e11d48' : (isSelV ? '#ffffff' : '#2563eb'), 'stroke-width': 2.4 / z }));
+      if (isDelMode) {
+        const xTxt = createSvg('text', { x: p.x, y: p.y, 'text-anchor': 'middle', 'dominant-baseline': 'central', fill: '#e11d48', 'font-size': 9 / z, 'font-weight': 900, 'pointer-events': 'none' });
+        xTxt.textContent = '×'; vg.appendChild(xTxt);
+      }
+      g.appendChild(vg);
+    });
+  }
+
+  if (state.snapTarget && (['rail','road','station','river','boundary'].includes(state.tool) || runtime.draggingVertex || (runtime.draggingItem && runtime.draggingItem.kind === 'point'))) {
+    g.appendChild(createSvg('circle', { id: 'fastSnapCircle', cx:state.snapTarget.x, cy:state.snapTarget.y, r:9/state.zoom, fill:'rgba(16,185,129,0.2)', stroke:'#10b981', 'stroke-width':2.2/state.zoom, 'pointer-events':'none' }));
+  }
+}
+
+function getContentBounds() {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const addPt = (x, y, pad = 60) => { minX = Math.min(minX, x - pad); minY = Math.min(minY, y - pad); maxX = Math.max(maxX, x + pad); maxY = Math.max(maxY, y + pad); };
+  Object.values(state.items).forEach(it => {
+    if (Array.isArray(it.points)) it.points.forEach(p => addPt(p.x, p.y, 70));
+    if (typeof it.x === 'number' && typeof it.y === 'number') addPt(it.x, it.y, 90);
+  });
+  if (!isFinite(minX)) return { x: -300, y: -200, w: 800, h: 600 };
+  return { x: minX, y: minY, w: Math.max(200, maxX - minX), h: Math.max(200, maxY - minY) };
+}
+
+export function exportMapImage() {
+  if (state.isExporting) return;
+  const btn = document.getElementById('exportImageBtn');
+  state.isExporting = true; btn.disabled = true; btn.textContent = '画像を作成中...';
+  const resetBtn = () => { state.isExporting = false; btn.disabled = false; btn.textContent = '画像をダウンロード'; };
+  setTimeout(() => {
+    try {
+      const scope = document.getElementById('expScope').value, format = document.getElementById('expFormat').value;
+      let scale = +document.getElementById('expScale').value || 2;
+      const quality = (+document.getElementById('expQuality').value || 92) / 100;
+      const hideGrid = document.getElementById('expHideGrid').checked, hideBase = document.getElementById('expHideBase').checked;
+      const r = dom.svgEl.getBoundingClientRect();
+      const box = scope === 'all' ? getContentBounds() : { x: -state.panX / state.zoom, y: -state.panY / state.zoom, w: r.width / state.zoom, h: r.height / state.zoom };
+      const clone = dom.svgEl.cloneNode(true);
+      clone.setAttribute('xmlns', svgNS); clone.setAttribute('width', Math.round(box.w)); clone.setAttribute('height', Math.round(box.h)); clone.setAttribute('viewBox', `${box.x} ${box.y} ${box.w} ${box.h}`);
+      const cVp = clone.getElementById('viewport'); cVp.setAttribute('transform', '');
+      const cGrid = clone.getElementById('gridRect'); if (cGrid && (hideGrid || !document.getElementById('gridToggle').checked)) cGrid.remove();
+      const cBase = clone.getElementById('layer-baseimage'); if (cBase && hideBase) cBase.remove();
+      const cDraft = clone.getElementById('layer-draft'); if (cDraft) cDraft.remove();
+      cVp.insertBefore(createSvg('rect', { x: box.x - 100, y: box.y - 100, width: box.w + 200, height: box.h + 200, fill: MAPPLE_BG }), cVp.firstChild);
+      const svgStr = new XMLSerializer().serializeToString(clone);
+      if (format === 'svg') {
+        const a = document.createElement('a'), blobUrl = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
+        a.href = blobUrl; a.download = `${state.roomId}_map.svg`; a.click(); setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+        showToast('SVG画像を保存しました'); resetBtn(); return;
+      }
+      const maxDim = window.innerWidth < 768 ? 1600 : 3200;
+      let outW = Math.max(1, Math.round(box.w * scale)), outH = Math.max(1, Math.round(box.h * scale)), capped = false;
+      if (outW > maxDim || outH > maxDim) { const ratio = maxDim / Math.max(outW, outH); outW = Math.max(1, Math.round(outW * ratio)); outH = Math.max(1, Math.round(outH * ratio)); capped = true; }
+      const img = new Image(), url = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        try {
+          canvas.width = outW; canvas.height = outH;
+          const ctx = canvas.getContext('2d'); ctx.fillStyle = MAPPLE_BG; ctx.fillRect(0, 0, outW, outH); ctx.drawImage(img, 0, 0, outW, outH);
+          URL.revokeObjectURL(url);
+          canvas.toBlob(blob => {
+            canvas.width = 0; canvas.height = 0;
+            if (!blob) { showToast('画像生成に失敗しました'); resetBtn(); return; }
+            const a = document.createElement('a'), dlUrl = URL.createObjectURL(blob);
+            a.href = dlUrl; a.download = `${state.roomId}_${outW}x${outH}.${format === 'jpeg' ? 'jpg' : 'png'}`; a.click();
+            setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
+            showToast(capped ? `安全サイズ(${outW}×${outH})で保存しました` : `${format.toUpperCase()}（${outW}×${outH}）を保存しました`); resetBtn();
+          }, format === 'jpeg' ? 'image/jpeg' : 'image/png', quality);
+        } catch (err) { canvas.width = 0; canvas.height = 0; URL.revokeObjectURL(url); showToast('メモリ不足のため保存できませんでした'); resetBtn(); }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); showToast('画像変換に失敗しました'); resetBtn(); };
+      img.src = url;
+    } catch (e) { showToast('画像書き出しでエラーが発生しました'); resetBtn(); }
+  }, 50);
+}
