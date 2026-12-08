@@ -70,7 +70,7 @@ let isPanning = false, spacePressed = false, shiftPressed = false;
 let panStart = { x: 0, y: 0, panX: 0, panY: 0 };
 let draggingItem = null, draggingVertex = null, draggingHandle = null, draggingBase = null;
 let pinchState = null, pendingChoice = null, touchTapCandidate = null;
-let rafDragPending = false, rafDragType = null;
+let rafDragPending = false, rafDragItem = null;
 
 const svgEl = document.getElementById('mapSvg');
 const viewportEl = document.getElementById('viewport');
@@ -91,32 +91,63 @@ function createSvg(tag, attrs = {}) {
 let toastTimer = null;
 function showToast(msg, ms = 2600) {
   const t = document.getElementById('toast');
+  if (!t) return;
   t.textContent = msg; t.classList.remove('hidden');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
 }
 
 function setSyncStatus(colorClass, detail) {
-  document.getElementById('syncDot').className = `w-2.5 h-2.5 rounded-full ${colorClass} shrink-0`;
+  const dot = document.getElementById('syncDot');
+  if (dot) dot.className = `w-2.5 h-2.5 rounded-full ${colorClass} shrink-0`;
   state.syncDetail = detail;
 }
 
+// ==================== スマホ下パネル（ぴょこっと表示＆高さ切替） ====================
 let mobilePanelExpanded = false;
+
+function ensureExpandButton() {
+  let btn = document.getElementById('expandRightPanelBtn');
+  if (!btn) {
+    const closeBtn = document.getElementById('closeRightPanelBtn');
+    if (closeBtn && closeBtn.parentNode) {
+      btn = document.createElement('button');
+      btn.id = 'expandRightPanelBtn';
+      btn.type = 'button';
+      btn.className = 'md:hidden px-2.5 py-2 text-indigo-600 hover:text-indigo-800 font-bold text-xs shrink-0';
+      btn.textContent = '▲ 広げる';
+      closeBtn.parentNode.insertBefore(btn, closeBtn);
+    }
+  }
+  return btn;
+}
+
 function applyMobilePanelHeight() {
-  rightPanelEl.classList.remove('h-[24vh]', 'h-[52vh]');
-  rightPanelEl.classList.add(mobilePanelExpanded ? 'h-[52vh]' : 'h-[24vh]');
-  const expBtn = document.getElementById('expandRightPanelBtn');
+  if (!rightPanelEl) return;
+  if (window.innerWidth >= 768) {
+    rightPanelEl.style.height = '';
+    return;
+  }
+  rightPanelEl.style.transition = 'height 150ms ease';
+  rightPanelEl.style.height = mobilePanelExpanded ? '52vh' : '22vh';
+  const expBtn = ensureExpandButton();
   if (expBtn) expBtn.textContent = mobilePanelExpanded ? '▼ 小さく' : '▲ 広げる';
 }
+
 function openMobilePanel() {
   mobilePanelExpanded = false;
   applyMobilePanelHeight();
-  rightPanelEl.classList.remove('hidden'); rightPanelEl.classList.add('flex');
-  document.getElementById('toggleRightPanelBtn').classList.add('hidden');
+  rightPanelEl.classList.remove('hidden');
+  rightPanelEl.classList.add('flex');
+  document.getElementById('toggleRightPanelBtn')?.classList.add('hidden');
 }
+
 function closeMobilePanel() {
-  rightPanelEl.classList.add('hidden'); rightPanelEl.classList.remove('flex');
-  document.getElementById('toggleRightPanelBtn').classList.remove('hidden');
+  rightPanelEl.classList.add('hidden');
+  rightPanelEl.classList.remove('flex');
+  document.getElementById('toggleRightPanelBtn')?.classList.remove('hidden');
 }
+
+window.addEventListener('resize', applyMobilePanelHeight);
 
 function clientToWorld(cx, cy) {
   const r = svgEl.getBoundingClientRect();
@@ -125,7 +156,8 @@ function clientToWorld(cx, cy) {
 
 function updateViewport() {
   viewportEl.setAttribute('transform', `translate(${state.panX}, ${state.panY}) scale(${state.zoom})`);
-  document.getElementById('zoomLabel').textContent = `${Math.round(state.zoom * 100)}%`;
+  const zLbl = document.getElementById('zoomLabel');
+  if (zLbl) zLbl.textContent = `${Math.round(state.zoom * 100)}%`;
   updateLodVisibility();
 }
 
@@ -153,8 +185,9 @@ function markRoomUnlocked(roomId) {
 
 function updateCurrentMapHeader() {
   const entry = state.mapRegistry[state.roomId];
-  document.getElementById('currentMapTitle').textContent = entry?.title || state.roomId;
-  document.getElementById('currentMapLockBadge').classList.toggle('hidden', !entry?.isPrivate);
+  const titleEl = document.getElementById('currentMapTitle');
+  if (titleEl) titleEl.textContent = entry?.title || state.roomId;
+  document.getElementById('currentMapLockBadge')?.classList.toggle('hidden', !entry?.isPrivate);
   try { const u = new URL(location.href); u.searchParams.set('map', state.roomId); history.replaceState(null, '', u.toString()); } catch (e) {}
   renderOwnerAccessUI();
 }
@@ -309,7 +342,7 @@ function buildPathD(pts, curved = true, closed = false) {
   return closed ? d + ' Z' : d;
 }
 
-function sampleCurveWithSegs(pts, curved, closed = false) {
+function sampleCurveWithSegs(pts, curved, closed = false, steps = 8) {
   const out = [];
   if (!pts || pts.length < 2) return out;
   const n = pts.length, segs = closed ? n : n - 1;
@@ -320,8 +353,8 @@ function sampleCurveWithSegs(pts, curved, closed = false) {
       const h1 = getEffectiveHandles(pts, i, closed).hOut, h2 = getEffectiveHandles(pts, j, closed).hIn;
       const cp1x = p1.x + h1.x, cp1y = p1.y + h1.y, cp2x = p2.x + h2.x, cp2y = p2.y + h2.y;
       let prev = p1;
-      for (let s = 1; s <= 10; s++) {
-        const t = s / 10, mt = 1 - t;
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps, mt = 1 - t;
         const cur = { x: mt*mt*mt*p1.x + 3*mt*mt*t*cp1x + 3*mt*t*t*cp2x + t*t*t*p2.x, y: mt*mt*mt*p1.y + 3*mt*mt*t*cp1y + 3*mt*t*t*cp2y + t*t*t*p2.y };
         out.push({ a: prev, b: cur, segIdx: i }); prev = cur;
       }
@@ -340,7 +373,7 @@ function nearestPointOnSegment(p, a, b) {
 
 function findNearestOnItem(item, worldPt) {
   const isPoly = item.type === 'terrain';
-  const segs = sampleCurveWithSegs(item.points, !!item.curved, isPoly);
+  const segs = sampleCurveWithSegs(item.points, !!item.curved, isPoly, 8);
   let best = null;
   for (const s of segs) {
     const np = nearestPointOnSegment(worldPt, s.a, s.b);
@@ -349,16 +382,29 @@ function findNearestOnItem(item, worldPt) {
   return best;
 }
 
+function isNearBBox(pts, worldPt, pad) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+  }
+  return worldPt.x >= minX - pad && worldPt.x <= maxX + pad && worldPt.y >= minY - pad && worldPt.y <= maxY + pad;
+}
+
 function findSnapPoint(worldPt, excludeId = null) {
   if (!state.snapEnabled || shiftPressed) return null;
   const threshold = 16 / state.zoom;
+  const bboxPad = threshold + 60;
   let best = null;
   for (const item of Object.values(state.items)) {
     if (item.id === excludeId) continue;
     if (item.type === 'station') {
+      if (Math.abs(worldPt.x - item.x) > threshold || Math.abs(worldPt.y - item.y) > threshold) continue;
       const d = Math.hypot(worldPt.x - item.x, worldPt.y - item.y);
       if (d < threshold && (!best || d < best.dist)) best = { x: item.x, y: item.y, dist: d };
     } else if (['rail', 'road', 'river', 'boundary'].includes(item.type) && item.points?.length >= 2) {
+      if (!isNearBBox(item.points, worldPt, bboxPad)) continue;
       const np = findNearestOnItem(item, worldPt);
       if (np && np.dist < threshold && (!best || np.dist < best.dist)) best = { x: np.x, y: np.y, dist: np.dist };
     }
@@ -538,6 +584,7 @@ function openVertexChoiceModal(item, nearIdx, insertSegIdx, insertPt) {
 // ==================== エリア一覧 ====================
 function renderMapRegistryList() {
   const box = document.getElementById('mapRegistryList');
+  if (!box) return;
   const entries = Object.values(state.mapRegistry).sort((a, b) => {
     const ra = state.recentOpened[a.id] || 0, rb = state.recentOpened[b.id] || 0;
     if (rb !== ra) return rb - ra;
@@ -614,7 +661,7 @@ function mergeOverlappingTerrains(targetItem) {
   }
 }
 
-// ==================== 描画エンジン ====================
+// ==================== 描画エンジン（ドラッグ時DOM直書き高速化） ====================
 function getStationBadges(it) {
   if (Array.isArray(it.badges)) return it.badges;
   if (it.code && it.badgeShape && it.badgeShape !== 'none') return [{ code: it.code, shape: it.badgeShape, color: it.badgeColor || it.color || '#0284c7' }];
@@ -624,7 +671,7 @@ function getStationBadges(it) {
 function appendTextPath(defs, parent, it, d, dyOffset, color, visStyle, lod) {
   if (!it.showLabel || !it.name) return;
   const pid = `tp_${it.id}`;
-  defs.appendChild(createSvg('path', { id: pid, d }));
+  defs.appendChild(createSvg('path', { id: pid, d, 'data-shape-id': it.id }));
   const tx = createSvg('text', {
     'font-size': it.labelSize || 11, 'font-weight': 700, fill: color, dy: dyOffset,
     class: 'map-halo-sm', 'data-lod': lod, style: `${visStyle}pointer-events:none;font-family:"hiragino-kaku-gothic-pron","Noto Sans JP",sans-serif;`
@@ -642,54 +689,80 @@ function renderAll() {
 }
 
 function fastUpdateDraggingItem(it) {
-  if (!it) return;
+  if (!it || typeof it !== 'object') return;
   if (Array.isArray(it.points)) {
     const isPoly = it.type === 'terrain';
     const newD = buildPathD(it.points, !!it.curved, isPoly);
     document.querySelectorAll(`[data-shape-id="${it.id}"]`).forEach(el => el.setAttribute('d', newD));
-    if (draggingVertex && draggingVertex.id === it.id) {
-      const p = it.points[draggingVertex.index];
-      if (p) {
-        document.querySelectorAll(`[data-v-circle="${draggingVertex.index}"]`).forEach(c => {
-          c.setAttribute('cx', p.x); c.setAttribute('cy', p.y);
-        });
+
+    if (isPoly && it.name && it.points.length >= 3) {
+      const lbl = document.querySelector(`[data-terrain-label="${it.id}"]`);
+      if (lbl) {
+        const cx = it.points.reduce((s, p) => s + p.x, 0) / it.points.length;
+        const cy = it.points.reduce((s, p) => s + p.y, 0) / it.points.length;
+        lbl.setAttribute('x', cx); lbl.setAttribute('y', cy);
       }
     }
-    if (draggingHandle && draggingHandle.id === it.id) {
-      renderDraftLayer();
+
+    if (draggingVertex && draggingVertex.id === it.id) {
+      const idx = draggingVertex.index, p = it.points[idx];
+      if (p) {
+        document.querySelectorAll(`[data-v-circle="${idx}"]`).forEach(c => { c.setAttribute('cx', p.x); c.setAttribute('cy', p.y); });
+        if (it.curved && state.selectedVertexIdx === idx) updateSelectedVertexHandlesFast(it, idx);
+      }
+      updateSnapCircleFast();
+    } else if (draggingHandle && draggingHandle.id === it.id) {
+      updateSelectedVertexHandlesFast(it, draggingHandle.index);
     }
   } else if (typeof it.x === 'number' && typeof it.y === 'number') {
     const extra = it.type === 'text' ? ` rotate(${it.rotate || 0})` : '';
     document.querySelectorAll(`[data-point-id="${it.id}"]`).forEach(el => {
       el.setAttribute('transform', `translate(${it.x}, ${it.y})${extra}`);
     });
+    updateSnapCircleFast();
   }
 }
 
-function fastUpdateDraggingItem(it) {
-  if (!it) return;
-  if (typeof it === 'string') { renderAll(); return; }
-  if (Array.isArray(it.points)) {
-    const isPoly = it.type === 'terrain';
-    const newD = buildPathD(it.points, !!it.curved, isPoly);
-    document.querySelectorAll(`[data-shape-id="${it.id}"]`).forEach(el => el.setAttribute('d', newD));
-    renderDraftLayer();
-  } else if (typeof it.x === 'number' && typeof it.y === 'number') {
-    const extra = it.type === 'text' ? ` rotate(${it.rotate || 0})` : '';
-    document.querySelectorAll(`[data-point-id="${it.id}"]`).forEach(el => {
-      el.setAttribute('transform', `translate(${it.x}, ${it.y})${extra}`);
-    });
-    renderDraftLayer();
+function updateSelectedVertexHandlesFast(it, idx) {
+  const p = it.points[idx];
+  if (!p) return;
+  const isPoly = it.type === 'terrain', z = state.zoom, sz = 9 / z;
+  const { hIn, hOut } = getEffectiveHandles(it.points, idx, isPoly);
+  [['hIn', hIn], ['hOut', hOut]].forEach(([kind, h]) => {
+    const hx = p.x + h.x, hy = p.y + h.y;
+    const line = document.querySelector(`[data-bh-line="${kind}"]`);
+    if (line) { line.setAttribute('x1', p.x); line.setAttribute('y1', p.y); line.setAttribute('x2', hx); line.setAttribute('y2', hy); }
+    const hit = document.querySelector(`[data-bh-hit="${kind}"]`);
+    if (hit) { hit.setAttribute('cx', hx); hit.setAttribute('cy', hy); }
+    const rect = document.querySelector(`[data-bh-rect="${kind}"]`);
+    if (rect) { rect.setAttribute('x', hx - sz / 2); rect.setAttribute('y', hy - sz / 2); }
+  });
+}
+
+function updateSnapCircleFast() {
+  const g = document.getElementById('layer-draft');
+  let sc = document.getElementById('fastSnapCircle');
+  if (state.snapTarget) {
+    if (!sc) {
+      sc = createSvg('circle', { id: 'fastSnapCircle', fill: 'rgba(16,185,129,0.2)', stroke: '#10b981', 'pointer-events': 'none' });
+      g.appendChild(sc);
+    }
+    sc.setAttribute('cx', state.snapTarget.x);
+    sc.setAttribute('cy', state.snapTarget.y);
+    sc.setAttribute('r', 9 / state.zoom);
+    sc.setAttribute('stroke-width', 2.2 / state.zoom);
+  } else if (sc) {
+    sc.remove();
   }
 }
 
 function scheduleDragRender(it) {
-  rafDragType = it;
+  rafDragItem = it;
   if (rafDragPending) return;
   rafDragPending = true;
   requestAnimationFrame(() => {
     rafDragPending = false;
-    fastUpdateDraggingItem(rafDragType);
+    fastUpdateDraggingItem(rafDragItem);
   });
 }
 
@@ -762,7 +835,7 @@ function renderLayer(type) {
       }));
       if (it.name && it.points?.length >= 3) {
         const cx = it.points.reduce((s, p) => s + p.x, 0) / it.points.length, cy = it.points.reduce((s, p) => s + p.y, 0) / it.points.length;
-        const tx = createSvg('text', { x: cx, y: cy, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': 13, 'font-weight': 700, fill: '#475569', class:'map-halo-sm', 'pointer-events':'none' });
+        const tx = createSvg('text', { 'data-terrain-label': it.id, x: cx, y: cy, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': 13, 'font-weight': 700, fill: '#475569', class:'map-halo-sm', 'pointer-events':'none' });
         tx.textContent = it.name; tg.appendChild(tx);
       }
       g.appendChild(tg);
@@ -921,10 +994,10 @@ function renderDraftLayer() {
       const { hIn, hOut } = getEffectiveHandles(pts, idx, isPoly);
       const drawHandle = (kind, h) => {
         const hx = p.x + h.x, hy = p.y + h.y, sz = 9 / z;
-        g.appendChild(createSvg('line', { x1: p.x, y1: p.y, x2: hx, y2: hy, stroke: '#f97316', 'stroke-width': 1.8 / z, 'stroke-dasharray': `${4/z} ${2.5/z}`, 'pointer-events': 'none' }));
+        g.appendChild(createSvg('line', { 'data-bh-line': kind, x1: p.x, y1: p.y, x2: hx, y2: hy, stroke: '#f97316', 'stroke-width': 1.8 / z, 'stroke-dasharray': `${4/z} ${2.5/z}`, 'pointer-events': 'none' }));
         const hg = createSvg('g', { class: 'bezier-handle', 'data-item-id': sel.id, 'data-vertex-index': idx, 'data-handle-kind': kind, style: 'cursor:grab' });
-        hg.appendChild(createSvg('circle', { cx: hx, cy: hy, r: 18 / z, fill: 'transparent' }));
-        hg.appendChild(createSvg('rect', { x: hx - sz/2, y: hy - sz/2, width: sz, height: sz, rx: 1.5/z, fill: '#ffffff', stroke: '#ea580c', 'stroke-width': 2.2 / z }));
+        hg.appendChild(createSvg('circle', { 'data-bh-hit': kind, cx: hx, cy: hy, r: 20 / z, fill: 'transparent' }));
+        hg.appendChild(createSvg('rect', { 'data-bh-rect': kind, x: hx - sz/2, y: hy - sz/2, width: sz, height: sz, rx: 1.5/z, fill: '#ffffff', stroke: '#ea580c', 'stroke-width': 2.2 / z }));
         g.appendChild(hg);
       };
       if (isPoly || idx > 0) drawHandle('hIn', hIn);
@@ -934,8 +1007,8 @@ function renderDraftLayer() {
     pts.forEach((p, i) => {
       const isSelV = state.vertexMode === 'move' && state.selectedVertexIdx === i, isDelMode = state.vertexMode === 'delete';
       const vg = createSvg('g', { class: 'vertex-handle', 'data-item-id': sel.id, 'data-vertex-index': i, style: isDelMode ? 'cursor:pointer' : 'cursor:move' });
-      vg.appendChild(createSvg('circle', { cx: p.x, cy: p.y, r: 18 / z, fill: 'transparent' }));
-      vg.appendChild(createSvg('circle', { cx: p.x, cy: p.y, r: (isSelV ? 7.5 : 6) / z, fill: isDelMode ? '#ffe4e6' : (isSelV ? '#f97316' : '#ffffff'), stroke: isDelMode ? '#e11d48' : (isSelV ? '#ffffff' : '#2563eb'), 'stroke-width': 2.2 / z }));
+      vg.appendChild(createSvg('circle', { 'data-v-circle': i, cx: p.x, cy: p.y, r: 20 / z, fill: 'transparent' }));
+      vg.appendChild(createSvg('circle', { 'data-v-circle': i, cx: p.x, cy: p.y, r: (isSelV ? 7.5 : 6) / z, fill: isDelMode ? '#ffe4e6' : (isSelV ? '#f97316' : '#ffffff'), stroke: isDelMode ? '#e11d48' : (isSelV ? '#ffffff' : '#2563eb'), 'stroke-width': 2.2 / z }));
       if (isDelMode) {
         const xTxt = createSvg('text', { x: p.x, y: p.y, 'text-anchor': 'middle', 'dominant-baseline': 'central', fill: '#e11d48', 'font-size': 9 / z, 'font-weight': 900, 'pointer-events': 'none' });
         xTxt.textContent = '×'; vg.appendChild(xTxt);
@@ -945,7 +1018,7 @@ function renderDraftLayer() {
   }
 
   if (state.snapTarget && (['rail','road','station','river','boundary'].includes(state.tool) || draggingVertex || (draggingItem && draggingItem.kind === 'point'))) {
-    g.appendChild(createSvg('circle', { cx:state.snapTarget.x, cy:state.snapTarget.y, r:9/state.zoom, fill:'rgba(16,185,129,0.2)', stroke:'#10b981', 'stroke-width':2.2/state.zoom, 'pointer-events':'none' }));
+    g.appendChild(createSvg('circle', { id: 'fastSnapCircle', cx:state.snapTarget.x, cy:state.snapTarget.y, r:9/state.zoom, fill:'rgba(16,185,129,0.2)', stroke:'#10b981', 'stroke-width':2.2/state.zoom, 'pointer-events':'none' }));
   }
 }
 
@@ -1102,9 +1175,9 @@ function renderRightPanel() {
         <div class="font-bold text-slate-800">操作ガイド</div>
         <ul class="list-disc pl-4 space-y-1 text-[11px]">
           <li><b>自動選択</b>：作成ツール中でも置いた駅・線・文字を押すと選択編集になります</li>
+          <li><b>頂点の移動</b>：線を選択し、頂点（○）の近くをドラッグして移動</li>
           <li><b>鉄道・バスの破線</b>：鉄道ツールのプリセットまたは「線種・破線パターン」から選択可</li>
-          <li><b>線沿い文字</b>：各線の「線沿いに名称を表示」をONにするとカーブに沿って文字が出ます</li>
-          <li><b>国道おにぎり・県道ヘキサ</b>：記号ツールの「交通・標識」から選択し、施設名欄に番号を入力</li>
+          <li><b>国道おにぎり・県道ヘキサ</b>：記号ツールの「交通・標識」から選択し、番号を入力</li>
         </ul>
       </div>`;
     return;
@@ -1591,6 +1664,7 @@ function setTool(tool) {
   containerEl.classList.remove('cursor-pan', 'cursor-draw', 'cursor-select');
   containerEl.classList.add(tool === 'pan' ? 'cursor-pan' : (tool === 'select' ? 'cursor-select' : 'cursor-draw'));
   updateSelectionBars(); renderAll(); renderRightPanel();
+  if (window.innerWidth < 768 && !['select', 'pan'].includes(tool)) openMobilePanel();
 }
 
 function startLineShiftDrag(it, world) {
@@ -1632,15 +1706,35 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
 
   if (state.tool === 'select') {
     const sel = state.items[state.selectedId];
-    if (sel && Array.isArray(sel.points) && state.vertexMode === 'shift') { startLineShiftDrag(sel, world); return; }
+    const isLineEditable = sel && Array.isArray(sel.points) && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin || sel.terrainType === 'district');
+
+    if (isLineEditable && state.vertexMode === 'shift') { startLineShiftDrag(sel, world); return; }
+
     if (sel && ['station', 'symbol', 'text'].includes(sel.type) && state.pointMoveUnlocked) {
       draggingItem = { id: sel.id, kind: 'point', startX: world.x, startY: world.y, origX: sel.x, origY: sel.y, moved: false };
       return;
     }
-if (sel && Array.isArray(sel.points) && state.vertexMode === 'move' && sel.curved && state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
+
+    // 頂点の追加・削除モード
+    if (isLineEditable && (state.vertexMode === 'add' || state.vertexMode === 'delete')) {
+      let nearIdx = -1, nearDist = Infinity;
+      sel.points.forEach((p, i) => { const d = Math.hypot(world.x - p.x, world.y - p.y); if (d < nearDist) { nearDist = d; nearIdx = i; } });
+      const nearVertexThreshold = 20 / state.zoom, np = findNearestOnItem(sel, world);
+      if (state.vertexMode === 'add') {
+        if (nearDist < nearVertexThreshold && np) { openVertexChoiceModal(sel, nearIdx, np.segIdx, { x: np.x, y: np.y }); return; }
+        if (np && np.dist < 32 / state.zoom) { addVertexAt(sel, np.segIdx, { x: np.x, y: np.y }); return; }
+      } else if (state.vertexMode === 'delete' && nearDist < nearVertexThreshold) {
+        const crowded = sel.points.filter((p, i) => i !== nearIdx && Math.hypot(p.x - sel.points[nearIdx].x, p.y - sel.points[nearIdx].y) < 22 / state.zoom).length > 0;
+        if (crowded && np) openVertexChoiceModal(sel, nearIdx, np.segIdx, { x: np.x, y: np.y }); else removeVertex(sel.id, nearIdx);
+        return;
+      }
+    }
+
+    // ベジェハンドルの掴み判定（座標距離で広めに判定）
+    if (isLineEditable && state.vertexMode === 'move' && sel.curved && state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
       const idx = state.selectedVertexIdx, p = sel.points[idx], isPoly = sel.type === 'terrain';
       const { hIn, hOut } = getEffectiveHandles(sel.points, idx, isPoly);
-      const hThresh = 26 / state.zoom;
+      const hThresh = 28 / state.zoom;
       if ((isPoly || idx > 0) && Math.hypot(world.x - (p.x + hIn.x), world.y - (p.y + hIn.y)) < hThresh) {
         draggingHandle = { id: sel.id, index: idx, kind: 'hIn' }; return;
       }
@@ -1649,19 +1743,11 @@ if (sel && Array.isArray(sel.points) && state.vertexMode === 'move' && sel.curve
       }
     }
 
-    if (sel && Array.isArray(sel.points) && state.vertexMode === 'move' && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin || sel.terrainType === 'district')) {
+    // 頂点の掴み判定（スマホでも掴みやすい広めの距離）
+    if (isLineEditable && state.vertexMode === 'move') {
       let nearIdx = -1, nearDist = Infinity;
       sel.points.forEach((p, i) => { const d = Math.hypot(world.x - p.x, world.y - p.y); if (d < nearDist) { nearDist = d; nearIdx = i; } });
       if (nearDist < 42 / state.zoom) {
-        state.selectedVertexIdx = nearIdx; draggingVertex = { id: sel.id, index: nearIdx };
-        updateSelectionBars(); renderDraftLayer(); return;
-      }
-    }
-
-    if (sel && Array.isArray(sel.points) && state.vertexMode === 'move' && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin || sel.terrainType === 'district')) {
-      let nearIdx = -1, nearDist = Infinity;
-      sel.points.forEach((p, i) => { const d = Math.hypot(world.x - p.x, world.y - p.y); if (d < nearDist) { nearDist = d; nearIdx = i; } });
-      if (nearDist < 28 / state.zoom) {
         state.selectedVertexIdx = nearIdx; draggingVertex = { id: sel.id, index: nearIdx };
         updateSelectionBars(); renderDraftLayer(); return;
       }
@@ -1699,7 +1785,8 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
   if (isPanning) { state.panX = panStart.panX + (clientX - panStart.x); state.panY = panStart.panY + (clientY - panStart.y); updateViewport(); return; }
   const world = clientToWorld(clientX, clientY);
   state.mouseWorld = world;
-  document.getElementById('coordLabel').textContent = `X: ${Math.round(world.x)}, Y: ${Math.round(world.y)}`;
+  const cLbl = document.getElementById('coordLabel');
+  if (cLbl) cLbl.textContent = `X: ${Math.round(world.x)}, Y: ${Math.round(world.y)}`;
 
   if (draggingBase) {
     const img = state.baseImages.find(b => b.id === draggingBase.id);
@@ -1733,7 +1820,7 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
       it.points[draggingVertex.index].x = round1(pt.x);
       it.points[draggingVertex.index].y = round1(pt.y);
       if (it.type === 'terrain') it.rings = [it.points];
-      scheduleDragRender(it.type);
+      scheduleDragRender(it);
     }
     return;
   }
@@ -1753,7 +1840,7 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
           it.points = draggingItem.origPoints.map(op => ({ ...op, x: round1(op.x + dx), y: round1(op.y + dy) }));
           if (draggingItem.origRings) it.rings = draggingItem.origRings.map(r => r.map(op => ({ ...op, x: round1(op.x + dx), y: round1(op.y + dy) })));
         }
-        scheduleDragRender(it.type);
+        scheduleDragRender(it);
       }
     }
     return;
@@ -1840,52 +1927,54 @@ containerEl.addEventListener('wheel', e => {
 }, { passive: false });
 
 // ==================== バー＆UIイベント ====================
-document.getElementById('syncStatusBtn').onclick = () => showToast(state.syncDetail, 4000);
-document.getElementById('vModeMoveBtn').onclick  = () => setVertexMode('move');
-document.getElementById('vModeShiftBtn').onclick = () => { setVertexMode('shift'); showToast('ドラッグして丸ごと移動できます'); };
-document.getElementById('vModeAddBtn').onclick   = () => { setVertexMode('add'); showToast('線の上をタップして頂点を追加'); };
-document.getElementById('vModeDelBtn').onclick   = () => { setVertexMode('delete'); showToast('消したい頂点をタップ'); };
+const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el[ev] = fn; };
 
-document.getElementById('pointMoveToggleBtn').onclick = () => {
+on('syncStatusBtn', 'onclick', () => showToast(state.syncDetail, 4000));
+on('vModeMoveBtn', 'onclick', () => setVertexMode('move'));
+on('vModeShiftBtn', 'onclick', () => { setVertexMode('shift'); showToast('ドラッグして丸ごと移動できます'); });
+on('vModeAddBtn', 'onclick', () => { setVertexMode('add'); showToast('線の上をタップして頂点を追加'); });
+on('vModeDelBtn', 'onclick', () => { setVertexMode('delete'); showToast('消したい頂点をタップ'); });
+
+on('pointMoveToggleBtn', 'onclick', () => {
   state.pointMoveUnlocked = !state.pointMoveUnlocked; updateSelectionBars(); renderAll();
   showToast(state.pointMoveUnlocked ? '画面のどこをドラッグしても移動できます' : '位置を固定しました');
-};
+});
 
-document.getElementById('vToggleSmoothBtn').onclick = () => {
+on('vToggleSmoothBtn', 'onclick', () => {
   const sel = state.items[state.selectedId]; if (!sel || state.selectedVertexIdx === null) return;
   const pt = sel.points[state.selectedVertexIdx]; pt.smooth = pt.smooth === false ? true : false;
   saveItem(sel); updateSelectionBars();
-};
-document.getElementById('vResetHandleBtn').onclick = () => {
+});
+on('vResetHandleBtn', 'onclick', () => {
   const sel = state.items[state.selectedId]; if (!sel || state.selectedVertexIdx === null) return;
   const pt = sel.points[state.selectedVertexIdx]; delete pt.hIn; delete pt.hOut; pt.smooth = true;
   saveItem(sel); updateSelectionBars();
-};
-document.getElementById('vDeleteSelectedBtn').onclick = () => { if (state.selectedId && state.selectedVertexIdx !== null) removeVertex(state.selectedId, state.selectedVertexIdx); };
+});
+on('vDeleteSelectedBtn', 'onclick', () => { if (state.selectedId && state.selectedVertexIdx !== null) removeVertex(state.selectedId, state.selectedVertexIdx); });
 
-const closeChoiceModal = () => { document.getElementById('vertexChoiceModal').classList.add('hidden'); pendingChoice = null; };
-document.getElementById('choiceCancelBtn').onclick = closeChoiceModal;
-document.getElementById('choiceAddVertexBtn').onclick = () => { if (pendingChoice) addVertexAt(pendingChoice.item, pendingChoice.insertSegIdx, pendingChoice.insertPt); closeChoiceModal(); };
-document.getElementById('choiceDelVertexBtn').onclick = () => { if (pendingChoice) removeVertex(pendingChoice.item.id, pendingChoice.nearIdx); closeChoiceModal(); };
-document.getElementById('choiceSelectVertexBtn').onclick = () => { if (pendingChoice) { state.vertexMode = 'move'; state.selectedVertexIdx = pendingChoice.nearIdx; updateSelectionBars(); renderDraftLayer(); } closeChoiceModal(); };
+const closeChoiceModal = () => { document.getElementById('vertexChoiceModal')?.classList.add('hidden'); pendingChoice = null; };
+on('choiceCancelBtn', 'onclick', closeChoiceModal);
+on('choiceAddVertexBtn', 'onclick', () => { if (pendingChoice) addVertexAt(pendingChoice.item, pendingChoice.insertSegIdx, pendingChoice.insertPt); closeChoiceModal(); });
+on('choiceDelVertexBtn', 'onclick', () => { if (pendingChoice) removeVertex(pendingChoice.item.id, pendingChoice.nearIdx); closeChoiceModal(); });
+on('choiceSelectVertexBtn', 'onclick', () => { if (pendingChoice) { state.vertexMode = 'move'; state.selectedVertexIdx = pendingChoice.nearIdx; updateSelectionBars(); renderDraftLayer(); } closeChoiceModal(); });
 
-document.getElementById('expQuality').oninput = e => { document.getElementById('expQualityVal').textContent = e.target.value; };
-document.getElementById('exportImageBtn').onclick = exportMapImage;
+on('expQuality', 'oninput', e => { const el = document.getElementById('expQualityVal'); if (el) el.textContent = e.target.value; });
+on('exportImageBtn', 'onclick', exportMapImage);
 
-document.getElementById('ownerPrivateToggle').onchange = e => {
+on('ownerPrivateToggle', 'onchange', e => {
   const entry = state.mapRegistry[state.roomId]; if (!entry || !isRoomOwner(entry)) return;
   const isPriv = e.target.checked;
   if (isPriv && !entry.roomPwd) { document.getElementById('ownerPwdBox').style.display = ''; document.getElementById('ownerPwdInput').focus(); showToast('入室パスワードを入力して「保存」を押してください'); return; }
   registerMapEntry({ ...entry, isPrivate: isPriv }); showToast(isPriv ? '非公開（パスワード制）にしました' : '公開エリアにしました');
-};
-document.getElementById('ownerPwdSaveBtn').onclick = () => {
+});
+on('ownerPwdSaveBtn', 'onclick', () => {
   const entry = state.mapRegistry[state.roomId]; if (!entry || !isRoomOwner(entry)) return;
   const pwd = document.getElementById('ownerPwdInput').value.trim(), isPriv = document.getElementById('ownerPrivateToggle').checked;
   if (isPriv && !pwd) { showToast('パスワードを入力してください'); return; }
   registerMapEntry({ ...entry, isPrivate: isPriv, roomPwd: pwd }); showToast('公開設定とパスワードを保存しました');
-};
+});
 
-document.getElementById('roomLockCancelBtn').onclick = () => { document.getElementById('roomLockModal').classList.add('hidden'); state.pendingLockRoomId = null; if (state.roomId !== 'nanriku-main') subscribeRoom('nanriku-main'); };
+on('roomLockCancelBtn', 'onclick', () => { document.getElementById('roomLockModal')?.classList.add('hidden'); state.pendingLockRoomId = null; if (state.roomId !== 'nanriku-main') subscribeRoom('nanriku-main'); });
 const submitRoomLockPwd = () => {
   const entry = state.mapRegistry[state.pendingLockRoomId]; if (!entry) return;
   if (document.getElementById('roomLockPwdInput').value === (entry.roomPwd || '')) {
@@ -1893,9 +1982,9 @@ const submitRoomLockPwd = () => {
     subscribeRoom(entry.id); showToast(`「${entry.title || entry.id}」に入室しました`);
   } else document.getElementById('roomLockError').classList.remove('hidden');
 };
-document.getElementById('roomLockSubmitBtn').onclick = submitRoomLockPwd;
-document.getElementById('roomLockPwdInput').onkeydown = e => { if (e.key === 'Enter') submitRoomLockPwd(); };
-document.getElementById('newMapPrivateCheck').onchange = e => document.getElementById('newMapPwdInput').classList.toggle('hidden', !e.target.checked);
+on('roomLockSubmitBtn', 'onclick', submitRoomLockPwd);
+on('roomLockPwdInput', 'onkeydown', e => { if (e.key === 'Enter') submitRoomLockPwd(); });
+on('newMapPrivateCheck', 'onchange', e => document.getElementById('newMapPwdInput')?.classList.toggle('hidden', !e.target.checked));
 
 function applyAdminUI() {
   const btn = document.getElementById('adminAuthBtn'), lbl = document.getElementById('adminLabel'), icon = document.getElementById('adminLockIcon');
@@ -1908,13 +1997,15 @@ function applyAdminUI() {
     lbl.textContent = '管理者ログイン'; btn.classList.replace('bg-indigo-600', 'bg-slate-800'); icon.setAttribute('class', 'w-3.5 h-3.5 text-slate-400');
     clearTop.classList.add('hidden'); clearTop.classList.remove('inline-flex'); baseControls.classList.add('hidden');
     baseBadge.textContent = '管理者ロック中'; baseBadge.className = 'text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600';
-    dangerBox.classList.add('hidden'); state.dragBaseMode = false; document.getElementById('dragBaseImageToggle').checked = false;
+    dangerBox.classList.add('hidden'); state.dragBaseMode = false;
+    const dt = document.getElementById('dragBaseImageToggle'); if (dt) dt.checked = false;
   }
   updateSelectionBars(); renderAll(); renderRightPanel(); renderMapRegistryList();
 }
 
 function renderBaseImageList() {
-  const list = document.getElementById('baseImageList'); list.innerHTML = '';
+  const list = document.getElementById('baseImageList'); if (!list) return;
+  list.innerHTML = '';
   state.baseImages.forEach((img, idx) => {
     const row = document.createElement('div');
     row.className = `flex items-center gap-1 p-1.5 rounded-lg border text-[11px] ${img.id===state.selectedBaseId?'bg-indigo-50 border-indigo-400 font-bold':'bg-white border-slate-200'}`;
@@ -1931,6 +2022,7 @@ function renderBaseImageList() {
 
 function syncBaseEditorInputs() {
   const ed = document.getElementById('selectedBaseEditor'), img = state.baseImages.find(b => b.id === state.selectedBaseId);
+  if (!ed) return;
   if (!img) { ed.classList.add('hidden'); return; }
   ed.classList.remove('hidden'); document.getElementById('selBaseName').textContent = img.name;
   document.getElementById('baseScaleSlider').value = img.scale; document.getElementById('baseScaleVal').textContent = `${img.scale}%`;
@@ -1971,10 +2063,10 @@ function importJsonFile(file) {
   r.readAsText(file);
 }
 
-document.getElementById('openMapListBtn').onclick = () => { renderMapRegistryList(); document.getElementById('mapListModal').classList.remove('hidden'); };
-document.getElementById('closeMapListBtn').onclick = () => document.getElementById('mapListModal').classList.add('hidden');
-document.getElementById('copyRoomUrlBtn').onclick = () => { const e = state.mapRegistry[state.roomId]; copyShareUrl(state.roomId, e?.title || state.roomId); };
-document.getElementById('createNewMapBtn').onclick = () => {
+on('openMapListBtn', 'onclick', () => { renderMapRegistryList(); document.getElementById('mapListModal').classList.remove('hidden'); });
+on('closeMapListBtn', 'onclick', () => document.getElementById('mapListModal').classList.add('hidden'));
+on('copyRoomUrlBtn', 'onclick', () => { const e = state.mapRegistry[state.roomId]; copyShareUrl(state.roomId, e?.title || state.roomId); });
+on('createNewMapBtn', 'onclick', () => {
   const title = document.getElementById('newMapTitleInput').value.trim(); if (!title) { showToast('エリア名を入力してください'); return; }
   const isPrivate = document.getElementById('newMapPrivateCheck').checked, roomPwd = document.getElementById('newMapPwdInput').value.trim();
   if (isPrivate && !roomPwd) { showToast('非公開エリアの入室パスワードを入力してください'); return; }
@@ -1986,15 +2078,15 @@ document.getElementById('createNewMapBtn').onclick = () => {
   document.getElementById('newMapPrivateCheck').checked = false; document.getElementById('newMapPwdInput').value = ''; document.getElementById('newMapPwdInput').classList.add('hidden');
   document.getElementById('mapListModal').classList.add('hidden');
   subscribeRoom(rawId); showToast(`新エリア「${title}」を作成しました`);
-};
+});
 
 document.querySelectorAll('.tool-btn').forEach(b => b.onclick = () => setTool(b.dataset.tool));
-document.getElementById('undoVertexBtn').onclick = () => { state.drawingPoints.pop(); updateDrawingBanner(); renderDraftLayer(); };
-document.getElementById('finishDrawBtn').onclick = finishDrawing;
-document.getElementById('cancelDrawBtn').onclick = cancelDrawing;
-document.getElementById('zoomInBtn').onclick = () => { state.zoom = Math.min(12, state.zoom * 1.25); updateViewport(); renderDraftLayer(); };
-document.getElementById('zoomOutBtn').onclick = () => { state.zoom = Math.max(0.15, state.zoom / 1.25); updateViewport(); renderDraftLayer(); };
-document.getElementById('resetViewBtn').onclick = () => { state.zoom = 1; state.panX = 200; state.panY = 180; updateViewport(); renderDraftLayer(); };
+on('undoVertexBtn', 'onclick', () => { state.drawingPoints.pop(); updateDrawingBanner(); renderDraftLayer(); });
+on('finishDrawBtn', 'onclick', finishDrawing);
+on('cancelDrawBtn', 'onclick', cancelDrawing);
+on('zoomInBtn', 'onclick', () => { state.zoom = Math.min(12, state.zoom * 1.25); updateViewport(); renderDraftLayer(); });
+on('zoomOutBtn', 'onclick', () => { state.zoom = Math.max(0.15, state.zoom / 1.25); updateViewport(); renderDraftLayer(); });
+on('resetViewBtn', 'onclick', () => { state.zoom = 1; state.panX = 200; state.panY = 180; updateViewport(); renderDraftLayer(); });
 
 function toggleSnap() {
   state.snapEnabled = !state.snapEnabled;
@@ -2003,44 +2095,42 @@ function toggleSnap() {
     ? 'px-2 h-7 sm:h-8 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 text-[10px] sm:text-[11px] font-bold flex items-center'
     : 'px-2 h-7 sm:h-8 rounded-lg bg-slate-100 border border-slate-300 text-slate-500 hover:bg-slate-200 text-[10px] sm:text-[11px] font-bold flex items-center';
 }
-document.getElementById('snapToggleBtn').onclick = toggleSnap;
+on('snapToggleBtn', 'onclick', toggleSnap);
 
-document.getElementById('tabPropsBtn').onclick = () => {
+on('tabPropsBtn', 'onclick', () => {
   document.getElementById('panelProps').classList.remove('hidden'); document.getElementById('panelLayers').classList.add('hidden');
   document.getElementById('tabPropsBtn').className = 'flex-1 py-2 text-xs font-bold text-indigo-700 border-b-2 border-indigo-600 bg-white';
   document.getElementById('tabLayersBtn').className = 'flex-1 py-2 text-xs font-semibold text-slate-500 hover:text-slate-700';
-};
-document.getElementById('tabLayersBtn').onclick = () => {
+});
+on('tabLayersBtn', 'onclick', () => {
   document.getElementById('panelLayers').classList.remove('hidden'); document.getElementById('panelProps').classList.add('hidden');
   document.getElementById('tabLayersBtn').className = 'flex-1 py-2 text-xs font-bold text-indigo-700 border-b-2 border-indigo-600 bg-white';
   document.getElementById('tabPropsBtn').className = 'flex-1 py-2 text-xs font-semibold text-slate-500 hover:text-slate-700';
-};
-document.getElementById('toggleRightPanelBtn').onclick = openMobilePanel;
-document.getElementById('closeRightPanelBtn').onclick = closeMobilePanel;
-document.getElementById('expandRightPanelBtn').onclick = () => {
-  mobilePanelExpanded = !mobilePanelExpanded;
-  applyMobilePanelHeight();
-};
+});
+on('toggleRightPanelBtn', 'onclick', openMobilePanel);
+on('closeRightPanelBtn', 'onclick', closeMobilePanel);
+const expBtn = ensureExpandButton();
+if (expBtn) expBtn.onclick = () => { mobilePanelExpanded = !mobilePanelExpanded; applyMobilePanelHeight(); };
 
 document.querySelectorAll('.layer-toggle').forEach(cb => cb.onchange = e => { state.layers[e.target.dataset.layer] = e.target.checked; renderAll(); });
-document.getElementById('gridToggle').onchange = e => document.getElementById('gridRect').style.display = e.target.checked ? '' : 'none';
-document.getElementById('lodToggle').onchange = e => { state.lodEnabled = e.target.checked; updateLodVisibility(); };
+on('gridToggle', 'onchange', e => document.getElementById('gridRect').style.display = e.target.checked ? '' : 'none');
+on('lodToggle', 'onchange', e => { state.lodEnabled = e.target.checked; updateLodVisibility(); });
 
-document.getElementById('adminAuthBtn').onclick = () => {
+on('adminAuthBtn', 'onclick', () => {
   if (state.isAdmin) { state.isAdmin = false; applyAdminUI(); showToast('管理者ロック'); return; }
   document.getElementById('adminPwdInput').value = ''; document.getElementById('adminPwdError').classList.add('hidden');
   document.getElementById('adminModal').classList.remove('hidden'); setTimeout(() => document.getElementById('adminPwdInput').focus(), 50);
-};
-document.getElementById('adminModalCancel').onclick = () => document.getElementById('adminModal').classList.add('hidden');
+});
+on('adminModalCancel', 'onclick', () => document.getElementById('adminModal').classList.add('hidden'));
 const submitAdminPwd = () => {
   if (document.getElementById('adminPwdInput').value === state.adminPwd) { state.isAdmin = true; document.getElementById('adminModal').classList.add('hidden'); applyAdminUI(); showToast('管理者モード解除'); }
   else document.getElementById('adminPwdError').classList.remove('hidden');
 };
-document.getElementById('adminModalSubmit').onclick = submitAdminPwd;
-document.getElementById('adminPwdInput').onkeydown = e => { if (e.key === 'Enter') submitAdminPwd(); };
-document.getElementById('saveAdminPwdBtn').onclick = () => { const v = document.getElementById('newAdminPwdInput').value.trim(); if (!v) return; state.adminPwd = v; document.getElementById('newAdminPwdInput').value = ''; saveMeta(); showToast('パスワード変更完了'); };
+on('adminModalSubmit', 'onclick', submitAdminPwd);
+on('adminPwdInput', 'onkeydown', e => { if (e.key === 'Enter') submitAdminPwd(); });
+on('saveAdminPwdBtn', 'onclick', () => { const v = document.getElementById('newAdminPwdInput').value.trim(); if (!v) return; state.adminPwd = v; document.getElementById('newAdminPwdInput').value = ''; saveMeta(); showToast('パスワード変更完了'); });
 
-document.getElementById('baseImageInput').onchange = e => {
+on('baseImageInput', 'onchange', e => {
   Array.from(e.target.files).forEach(file => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -2054,36 +2144,36 @@ document.getElementById('baseImageInput').onchange = e => {
     reader.readAsDataURL(file);
   });
   e.target.value = '';
-};
-document.getElementById('dragBaseImageToggle').onchange = e => { state.dragBaseMode = e.target.checked; renderBaseImages(); };
+});
+on('dragBaseImageToggle', 'onchange', e => { state.dragBaseMode = e.target.checked; renderBaseImages(); });
 const updateSelBase = fn => { const img = state.baseImages.find(b => b.id === state.selectedBaseId); if (!img) return; fn(img); renderBaseImages(); syncBaseEditorInputs(); saveMeta(); };
-document.getElementById('baseScaleSlider').oninput = e => updateSelBase(i => i.scale = +e.target.value);
-document.getElementById('baseScaleMinus').onclick = () => updateSelBase(i => i.scale = Math.max(10, i.scale - 10));
-document.getElementById('baseScaleReset').onclick = () => updateSelBase(i => i.scale = 100);
-document.getElementById('baseScalePlus').onclick = () => updateSelBase(i => i.scale = Math.min(500, i.scale + 10));
-document.getElementById('baseXInput').oninput = e => updateSelBase(i => i.x = +e.target.value || 0);
-document.getElementById('baseYInput').oninput = e => updateSelBase(i => i.y = +e.target.value || 0);
-document.getElementById('baseOpacitySlider').oninput = e => updateSelBase(i => i.opacity = +e.target.value);
-document.getElementById('baseSaturateSlider').oninput = e => updateSelBase(i => i.saturate = +e.target.value);
+on('baseScaleSlider', 'oninput', e => updateSelBase(i => i.scale = +e.target.value));
+on('baseScaleMinus', 'onclick', () => updateSelBase(i => i.scale = Math.max(10, i.scale - 10)));
+on('baseScaleReset', 'onclick', () => updateSelBase(i => i.scale = 100));
+on('baseScalePlus', 'onclick', () => updateSelBase(i => i.scale = Math.min(500, i.scale + 10)));
+on('baseXInput', 'oninput', e => updateSelBase(i => i.x = +e.target.value || 0));
+on('baseYInput', 'oninput', e => updateSelBase(i => i.y = +e.target.value || 0));
+on('baseOpacitySlider', 'oninput', e => updateSelBase(i => i.opacity = +e.target.value));
+on('baseSaturateSlider', 'oninput', e => updateSelBase(i => i.saturate = +e.target.value));
 
-document.getElementById('loadSampleBtn').onclick = loadSample;
-document.getElementById('loadSampleBtn2').onclick = loadSample;
-document.getElementById('clearSampleBtn').onclick = () => {
+on('loadSampleBtn', 'onclick', loadSample);
+on('loadSampleBtn2', 'onclick', loadSample);
+on('clearSampleBtn', 'onclick', () => {
   const ids = Object.values(state.items).filter(it => it.sample || it.id.startsWith('smp_')).map(it => it.id);
   if (!ids.length) { showToast('サンプルはありません'); return; }
   deleteItemsBatch(ids); showToast('サンプル消去完了');
-};
+});
 const clearAllHandler = () => {
   if (!state.isAdmin) return;
   const title = state.mapRegistry[state.roomId]?.title || state.roomId;
   if (confirm(`現在のエリア「${title}」の全オブジェクトのみ消去しますか？`)) { deleteItemsBatch(Object.keys(state.items)); showToast(`「${title}」を全消去しました`); }
 };
-document.getElementById('clearAllTopBtn').onclick = clearAllHandler;
-document.getElementById('clearAllBtn2').onclick = clearAllHandler;
-document.getElementById('exportJsonBtn').onclick = exportJson;
-document.getElementById('exportJsonBtn2').onclick = exportJson;
-document.getElementById('importJsonInput').onchange = e => { importJsonFile(e.target.files[0]); e.target.value = ''; };
-document.getElementById('importJsonInput2').onchange = e => { importJsonFile(e.target.files[0]); e.target.value = ''; };
+on('clearAllTopBtn', 'onclick', clearAllHandler);
+on('clearAllBtn2', 'onclick', clearAllHandler);
+on('exportJsonBtn', 'onclick', exportJson);
+on('exportJsonBtn2', 'onclick', exportJson);
+on('importJsonInput', 'onchange', e => { importJsonFile(e.target.files[0]); e.target.value = ''; });
+on('importJsonInput2', 'onchange', e => { importJsonFile(e.target.files[0]); e.target.value = ''; });
 
 window.addEventListener('keydown', e => {
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
@@ -2104,4 +2194,4 @@ window.addEventListener('keyup', e => {
   if (e.key === 'Shift') shiftPressed = false;
 });
 
-updateViewport(); applyAdminUI(); renderRightPanel(); initFirebase();
+applyMobilePanelHeight(); updateViewport(); applyAdminUI(); renderRightPanel(); initFirebase();
