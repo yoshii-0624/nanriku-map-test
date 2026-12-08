@@ -100,8 +100,23 @@ function setSyncStatus(colorClass, detail) {
   state.syncDetail = detail;
 }
 
-function openMobilePanel() { rightPanelEl.classList.remove('hidden'); rightPanelEl.classList.add('flex'); document.getElementById('toggleRightPanelBtn').classList.add('hidden'); }
-function closeMobilePanel() { rightPanelEl.classList.add('hidden'); rightPanelEl.classList.remove('flex'); document.getElementById('toggleRightPanelBtn').classList.remove('hidden'); }
+let mobilePanelExpanded = false;
+function applyMobilePanelHeight() {
+  rightPanelEl.classList.remove('h-[24vh]', 'h-[52vh]');
+  rightPanelEl.classList.add(mobilePanelExpanded ? 'h-[52vh]' : 'h-[24vh]');
+  const expBtn = document.getElementById('expandRightPanelBtn');
+  if (expBtn) expBtn.textContent = mobilePanelExpanded ? '▼ 小さく' : '▲ 広げる';
+}
+function openMobilePanel() {
+  mobilePanelExpanded = false;
+  applyMobilePanelHeight();
+  rightPanelEl.classList.remove('hidden'); rightPanelEl.classList.add('flex');
+  document.getElementById('toggleRightPanelBtn').classList.add('hidden');
+}
+function closeMobilePanel() {
+  rightPanelEl.classList.add('hidden'); rightPanelEl.classList.remove('flex');
+  document.getElementById('toggleRightPanelBtn').classList.remove('hidden');
+}
 
 function clientToWorld(cx, cy) {
   const r = svgEl.getBoundingClientRect();
@@ -626,16 +641,55 @@ function renderAll() {
   renderDraftLayer(); updateLodVisibility();
 }
 
-function scheduleDragRender(type) {
-  rafDragType = type;
+function fastUpdateDraggingItem(it) {
+  if (!it) return;
+  if (Array.isArray(it.points)) {
+    const isPoly = it.type === 'terrain';
+    const newD = buildPathD(it.points, !!it.curved, isPoly);
+    document.querySelectorAll(`[data-shape-id="${it.id}"]`).forEach(el => el.setAttribute('d', newD));
+    if (draggingVertex && draggingVertex.id === it.id) {
+      const p = it.points[draggingVertex.index];
+      if (p) {
+        document.querySelectorAll(`[data-v-circle="${draggingVertex.index}"]`).forEach(c => {
+          c.setAttribute('cx', p.x); c.setAttribute('cy', p.y);
+        });
+      }
+    }
+    if (draggingHandle && draggingHandle.id === it.id) {
+      renderDraftLayer();
+    }
+  } else if (typeof it.x === 'number' && typeof it.y === 'number') {
+    const extra = it.type === 'text' ? ` rotate(${it.rotate || 0})` : '';
+    document.querySelectorAll(`[data-point-id="${it.id}"]`).forEach(el => {
+      el.setAttribute('transform', `translate(${it.x}, ${it.y})${extra}`);
+    });
+  }
+}
+
+function fastUpdateDraggingItem(it) {
+  if (!it) return;
+  if (typeof it === 'string') { renderAll(); return; }
+  if (Array.isArray(it.points)) {
+    const isPoly = it.type === 'terrain';
+    const newD = buildPathD(it.points, !!it.curved, isPoly);
+    document.querySelectorAll(`[data-shape-id="${it.id}"]`).forEach(el => el.setAttribute('d', newD));
+    renderDraftLayer();
+  } else if (typeof it.x === 'number' && typeof it.y === 'number') {
+    const extra = it.type === 'text' ? ` rotate(${it.rotate || 0})` : '';
+    document.querySelectorAll(`[data-point-id="${it.id}"]`).forEach(el => {
+      el.setAttribute('transform', `translate(${it.x}, ${it.y})${extra}`);
+    });
+    renderDraftLayer();
+  }
+}
+
+function scheduleDragRender(it) {
+  rafDragType = it;
   if (rafDragPending) return;
   rafDragPending = true;
   requestAnimationFrame(() => {
     rafDragPending = false;
-    if (rafDragType === 'road') renderRoads();
-    else if (rafDragType === 'rail') renderRails();
-    else if (rafDragType) renderLayer(rafDragType);
-    renderDraftLayer();
+    fastUpdateDraggingItem(rafDragType);
   });
 }
 
@@ -659,11 +713,11 @@ function renderRoads() {
   Object.values(state.items).filter(it => it.type === 'road').forEach(it => {
     const d = buildPathD(it.points, it.curved), isSel = it.id === state.selectedId, lod = it.lod || 'wide';
     const visStyle = isLodVisible(lod) ? '' : 'display:none;';
-    gB.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.borderColor||'#334155'), 'stroke-width': (it.width||6) + (isSel ? 5 : 2.6), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-    gF.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: it.color||'#f59e0b', 'stroke-width': it.width||6, 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-    if (it.roadType === 'expressway') gF.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width':1.2, 'stroke-dasharray':'6 6', opacity:0.85 }));
+    gB.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.borderColor||'#334155'), 'stroke-width': (it.width||6) + (isSel ? 5 : 2.6), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
+    gF.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: it.color||'#f59e0b', 'stroke-width': it.width||6, 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
+    if (it.roadType === 'expressway') gF.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width':1.2, 'stroke-dasharray':'6 6', opacity:0.85 }));
     appendTextPath(defs, gL, it, d, 3.5, '#1e293b', visStyle, lod);
-    gH.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.vertexMode === 'shift' ? 'move' : 'pointer'}` }));
+    gH.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.vertexMode === 'shift' ? 'move' : 'pointer'}` }));
   });
   g.append(defs, gB, gF, gL, gH);
 }
@@ -676,15 +730,15 @@ function renderRails() {
     const d = buildPathD(it.points, it.curved), w = it.width || 5, isSel = it.id === state.selectedId, lod = it.lod || 'wide';
     const visStyle = isLodVisible(lod) ? '' : 'display:none;';
     if (!it.dash) {
-      gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#6366f1') : '#ffffff', 'stroke-width': w + (isSel ? 6 : 3), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
+      gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#6366f1') : '#ffffff', 'stroke-width': w + (isSel ? 6 : 3), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
     } else if (isSel) {
-      gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: state.vertexMode === 'shift' ? '#0284c7' : '#6366f1', 'stroke-width': w + 5, opacity: 0.45 }));
+      gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: state.vertexMode === 'shift' ? '#0284c7' : '#6366f1', 'stroke-width': w + 5, opacity: 0.45 }));
     }
-    gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: it.color||'#1e293b', 'stroke-width': w, 'stroke-dasharray': it.dash || '', 'stroke-linecap': it.dash ? 'butt' : 'round', 'stroke-linejoin':'round' }));
-    if (!it.dash && it.jnr) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(1.8, w - 2.2), 'stroke-dasharray': `${w * 2.2} ${w * 2.2}` }));
-    else if (!it.dash && it.doubleLine) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(1.4, w * 0.38) }));
+    gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: it.color||'#1e293b', 'stroke-width': w, 'stroke-dasharray': it.dash || '', 'stroke-linecap': it.dash ? 'butt' : 'round', 'stroke-linejoin':'round' }));
+    if (!it.dash && it.jnr) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(1.8, w - 2.2), 'stroke-dasharray': `${w * 2.2} ${w * 2.2}` }));
+    else if (!it.dash && it.doubleLine) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(1.4, w * 0.38) }));
     appendTextPath(defs, gL, it, d, -(w * 0.6 + 5), it.color || '#1e293b', visStyle, lod);
-    gHit.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, w + 16), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.vertexMode === 'shift' ? 'move' : 'pointer'}` }));
+    gHit.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, w + 16), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.vertexMode === 'shift' ? 'move' : 'pointer'}` }));
   });
   g.append(defs, gHalo, gMain, gL, gHit);
 }
@@ -702,7 +756,7 @@ function renderLayer(type) {
       const d = (it.rings || [it.points]).map(r => buildPathD(r, !!it.curved, true)).join(' ');
       const tg = createSvg('g', { 'data-lod': lod, style: visStyle });
       tg.appendChild(createSvg('path', {
-        d, fill: tDef.color, 'fill-rule':'evenodd', stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : tDef.stroke,
+        d, fill: tDef.color, 'fill-rule':'evenodd', 'data-shape-id': it.id, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : tDef.stroke,
         'stroke-width': isSel ? 3 : (isDist ? 1.6 : 1.2), 'stroke-dasharray': isDist ? '5 3' : '', opacity: isDist ? 0.35 : 0.85,
         'data-id': it.id, class: canEdit ? 'selectable-item' : '', 'pointer-events': canEdit ? 'all' : 'none'
       }));
@@ -715,21 +769,21 @@ function renderLayer(type) {
     } else if (type === 'river') {
       const d = buildPathD(it.points, it.curved);
       const rg = createSvg('g', { 'data-lod': lod, style: visStyle });
-      rg.appendChild(createSvg('path', { d, fill:'none', stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.color||'#7cc7ed'), 'stroke-width': (it.width||6) + (isSel ? 3 : 0), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
+      rg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: isSel ? (state.vertexMode === 'shift' ? '#0284c7' : '#4f46e5') : (it.color||'#7cc7ed'), 'stroke-width': (it.width||6) + (isSel ? 3 : 0), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
       appendTextPath(defs, rg, it, d, -((it.width||6)*0.5 + 4), '#0369a1', visStyle, lod);
-      rg.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class: state.isAdmin ? 'selectable-item' : '', 'pointer-events': state.isAdmin ? 'all' : 'none' }));
+      rg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class: state.isAdmin ? 'selectable-item' : '', 'pointer-events': state.isAdmin ? 'all' : 'none' }));
       g.appendChild(rg);
     } else if (type === 'boundary') {
       const d = buildPathD(it.points, it.curved), w = it.width || 2.5;
       const bg = createSvg('g', { 'data-lod': lod, style: visStyle });
-      if (isSel) bg.appendChild(createSvg('path', { d, fill:'none', stroke: state.vertexMode === 'shift' ? '#0284c7' : '#6366f1', 'stroke-width': w + 5, opacity: 0.4 }));
-      bg.appendChild(createSvg('path', { d, fill:'none', stroke: it.color||'#94a3b8', 'stroke-width': w, 'stroke-dasharray': it.dash || '' }));
-      if (it.doubleLine) bg.appendChild(createSvg('path', { d, fill:'none', stroke:'#ffffff', 'stroke-width': Math.max(1, w * 0.4) }));
+      if (isSel) bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: state.vertexMode === 'shift' ? '#0284c7' : '#6366f1', 'stroke-width': w + 5, opacity: 0.4 }));
+      bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: it.color||'#94a3b8', 'stroke-width': w, 'stroke-dasharray': it.dash || '' }));
+      if (it.doubleLine) bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke:'#ffffff', 'stroke-width': Math.max(1, w * 0.4) }));
       appendTextPath(defs, bg, it, d, 3.5, it.color || '#64748b', visStyle, lod);
-      bg.appendChild(createSvg('path', { d, fill:'none', stroke:'transparent', 'stroke-width': 24, 'data-id': it.id, class:'selectable-item', style: isSel && state.vertexMode === 'shift' ? 'cursor:move' : 'cursor:pointer' }));
+      bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke:'transparent', 'stroke-width': 24, 'data-id': it.id, class:'selectable-item', style: isSel && state.vertexMode === 'shift' ? 'cursor:move' : 'cursor:pointer' }));
       g.appendChild(bg);
     } else if (type === 'station') {
-      const sg = createSvg('g', { transform: `translate(${it.x}, ${it.y})`, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.pointMoveUnlocked ? 'move' : 'pointer'}` });
+      const sg = createSvg('g', { transform: `translate(${it.x}, ${it.y})`, 'data-point-id': it.id, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.pointMoveUnlocked ? 'move' : 'pointer'}` });
       const color = it.color || '#1e293b', name = it.name || '駅', rot = it.rotate || 0, isVert = !!it.vertical;
       const ff = getFontFamily(it.fontId), fw = it.fontWeight || (it.major ? 700 : 500), fs = it.fontSize || (it.style === 'box' ? 11 : (it.major ? 12 : 10.5));
       if (it.style === 'box') {
@@ -757,7 +811,6 @@ function renderLayer(type) {
         tx.textContent = name; lblG.appendChild(tx); sg.appendChild(lblG);
       }
 
-      // 複数駅ナンバリング横並び描画
       const badges = getStationBadges(it).filter(b => b.code && b.code.trim());
       if (badges.length > 0) {
         const itemsLayout = badges.map(b => ({ ...b, w: Math.max(19, b.code.trim().length * 6.2 + 7) }));
@@ -779,14 +832,13 @@ function renderLayer(type) {
       g.appendChild(sg);
     } else if (type === 'symbol') {
       const sym = SYMBOLS.find(s => s.id === it.symbolId) || SYMBOLS[0];
-      const sg = createSvg('g', { transform: `translate(${it.x}, ${it.y})`, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.pointMoveUnlocked ? 'move' : 'pointer'}` });
+      const sg = createSvg('g', { transform: `translate(${it.x}, ${it.y})`, 'data-point-id': it.id, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.pointMoveUnlocked ? 'move' : 'pointer'}` });
       const sc = it.size || 1, fs = it.fontSize || 12, isPin = it.symbolId === 'map_pin', rot = it.rotate || 0;
       const ff = getFontFamily(it.fontId), fw = it.fontWeight || 600, col = it.color || '#1e293b';
 
       if (isSel) sg.appendChild(createSvg('circle', { cx:0, cy: isPin ? -11 * sc : 0, r:13 * sc, fill: state.pointMoveUnlocked ? 'rgba(2,132,199,0.16)' : 'rgba(79,70,229,0.12)', stroke: state.pointMoveUnlocked ? '#0284c7' : '#4f46e5', 'stroke-width':1.6, 'stroke-dasharray':'3 2' }));
 
       if (sym.isSign) {
-        // 国道おにぎり・県道ヘキサ・高速ナンバリング（番号を中央に自動配置）
         const num = (it.name || '').trim() || '1';
         const signG = createSvg('g', { transform: `rotate(${rot}) scale(${sc})` });
         const numFs = num.length >= 3 ? 6.5 : 8;
@@ -820,7 +872,7 @@ function renderLayer(type) {
       sg.appendChild(createSvg('circle', { cx:0, cy: isPin ? -10 * sc : 0, r: Math.max(16, 13 * sc), fill:'transparent' }));
       g.appendChild(sg);
     } else if (type === 'text') {
-      const tg = createSvg('g', { transform: `translate(${it.x}, ${it.y}) rotate(${it.rotate || 0})`, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.pointMoveUnlocked ? 'move' : 'pointer'}` });
+      const tg = createSvg('g', { transform: `translate(${it.x}, ${it.y}) rotate(${it.rotate || 0})`, 'data-point-id': it.id, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:${isSel && state.pointMoveUnlocked ? 'move' : 'pointer'}` });
       const inner = createSvg('g', { transform: it.italic ? 'skewX(-12)' : '' });
       const ff = getFontFamily(it.fontId);
       const tx = createSvg('text', { x:0, y:0, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': it.size || 16, 'font-weight': it.bold ? 700 : 400, 'font-style': it.italic ? 'italic' : 'normal', 'letter-spacing': `${it.spacing || 0}px`, fill: it.color || '#1e293b', class: it.halo !== false ? 'map-halo' : '', style: `font-family:${ff};` });
@@ -871,7 +923,7 @@ function renderDraftLayer() {
         const hx = p.x + h.x, hy = p.y + h.y, sz = 9 / z;
         g.appendChild(createSvg('line', { x1: p.x, y1: p.y, x2: hx, y2: hy, stroke: '#f97316', 'stroke-width': 1.8 / z, 'stroke-dasharray': `${4/z} ${2.5/z}`, 'pointer-events': 'none' }));
         const hg = createSvg('g', { class: 'bezier-handle', 'data-item-id': sel.id, 'data-vertex-index': idx, 'data-handle-kind': kind, style: 'cursor:grab' });
-        hg.appendChild(createSvg('circle', { cx: hx, cy: hy, r: 16 / z, fill: 'transparent' }));
+        hg.appendChild(createSvg('circle', { cx: hx, cy: hy, r: 18 / z, fill: 'transparent' }));
         hg.appendChild(createSvg('rect', { x: hx - sz/2, y: hy - sz/2, width: sz, height: sz, rx: 1.5/z, fill: '#ffffff', stroke: '#ea580c', 'stroke-width': 2.2 / z }));
         g.appendChild(hg);
       };
@@ -882,7 +934,7 @@ function renderDraftLayer() {
     pts.forEach((p, i) => {
       const isSelV = state.vertexMode === 'move' && state.selectedVertexIdx === i, isDelMode = state.vertexMode === 'delete';
       const vg = createSvg('g', { class: 'vertex-handle', 'data-item-id': sel.id, 'data-vertex-index': i, style: isDelMode ? 'cursor:pointer' : 'cursor:move' });
-      vg.appendChild(createSvg('circle', { cx: p.x, cy: p.y, r: 16 / z, fill: 'transparent' }));
+      vg.appendChild(createSvg('circle', { cx: p.x, cy: p.y, r: 18 / z, fill: 'transparent' }));
       vg.appendChild(createSvg('circle', { cx: p.x, cy: p.y, r: (isSelV ? 7.5 : 6) / z, fill: isDelMode ? '#ffe4e6' : (isSelV ? '#f97316' : '#ffffff'), stroke: isDelMode ? '#e11d48' : (isSelV ? '#ffffff' : '#2563eb'), 'stroke-width': 2.2 / z }));
       if (isDelMode) {
         const xTxt = createSvg('text', { x: p.x, y: p.y, 'text-anchor': 'middle', 'dominant-baseline': 'central', fill: '#e11d48', 'font-size': 9 / z, 'font-weight': 900, 'pointer-events': 'none' });
@@ -1585,20 +1637,24 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
       draggingItem = { id: sel.id, kind: 'point', startX: world.x, startY: world.y, origX: sel.x, origY: sel.y, moved: false };
       return;
     }
-    const bhEl = target?.closest?.('.bezier-handle');
-    if (bhEl) { draggingHandle = { id: bhEl.dataset.itemId, index: +bhEl.dataset.vertexIndex, kind: bhEl.dataset.handleKind }; return; }
+if (sel && Array.isArray(sel.points) && state.vertexMode === 'move' && sel.curved && state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
+      const idx = state.selectedVertexIdx, p = sel.points[idx], isPoly = sel.type === 'terrain';
+      const { hIn, hOut } = getEffectiveHandles(sel.points, idx, isPoly);
+      const hThresh = 26 / state.zoom;
+      if ((isPoly || idx > 0) && Math.hypot(world.x - (p.x + hIn.x), world.y - (p.y + hIn.y)) < hThresh) {
+        draggingHandle = { id: sel.id, index: idx, kind: 'hIn' }; return;
+      }
+      if ((isPoly || idx < sel.points.length - 1) && Math.hypot(world.x - (p.x + hOut.x), world.y - (p.y + hOut.y)) < hThresh) {
+        draggingHandle = { id: sel.id, index: idx, kind: 'hOut' }; return;
+      }
+    }
 
-    if (sel && Array.isArray(sel.points) && (state.vertexMode === 'add' || state.vertexMode === 'delete')) {
+    if (sel && Array.isArray(sel.points) && state.vertexMode === 'move' && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin || sel.terrainType === 'district')) {
       let nearIdx = -1, nearDist = Infinity;
       sel.points.forEach((p, i) => { const d = Math.hypot(world.x - p.x, world.y - p.y); if (d < nearDist) { nearDist = d; nearIdx = i; } });
-      const nearVertexThreshold = 18 / state.zoom, np = findNearestOnItem(sel, world);
-      if (state.vertexMode === 'add') {
-        if (nearDist < nearVertexThreshold && np) { openVertexChoiceModal(sel, nearIdx, np.segIdx, { x: np.x, y: np.y }); return; }
-        if (np && np.dist < 30 / state.zoom) { addVertexAt(sel, np.segIdx, { x: np.x, y: np.y }); return; }
-      } else if (state.vertexMode === 'delete' && nearDist < nearVertexThreshold) {
-        const crowded = sel.points.filter((p, i) => i !== nearIdx && Math.hypot(p.x - sel.points[nearIdx].x, p.y - sel.points[nearIdx].y) < 22 / state.zoom).length > 0;
-        if (crowded && np) openVertexChoiceModal(sel, nearIdx, np.segIdx, { x: np.x, y: np.y }); else removeVertex(sel.id, nearIdx);
-        return;
+      if (nearDist < 42 / state.zoom) {
+        state.selectedVertexIdx = nearIdx; draggingVertex = { id: sel.id, index: nearIdx };
+        updateSelectionBars(); renderDraftLayer(); return;
       }
     }
 
@@ -1664,7 +1720,7 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
         const other = pt[otherKind], len = Math.hypot(dx, dy), otherLen = Math.hypot(other.x, other.y) || len;
         if (len > 0.5) pt[otherKind] = { x: round1((-dx / len) * otherLen), y: round1((-dy / len) * otherLen) };
       }
-      scheduleDragRender(it.type);
+      scheduleDragRender(it);
     }
     return;
   }
@@ -1961,6 +2017,10 @@ document.getElementById('tabLayersBtn').onclick = () => {
 };
 document.getElementById('toggleRightPanelBtn').onclick = openMobilePanel;
 document.getElementById('closeRightPanelBtn').onclick = closeMobilePanel;
+document.getElementById('expandRightPanelBtn').onclick = () => {
+  mobilePanelExpanded = !mobilePanelExpanded;
+  applyMobilePanelHeight();
+};
 
 document.querySelectorAll('.layer-toggle').forEach(cb => cb.onchange = e => { state.layers[e.target.dataset.layer] = e.target.checked; renderAll(); });
 document.getElementById('gridToggle').onchange = e => document.getElementById('gridRect').style.display = e.target.checked ? '' : 'none';
