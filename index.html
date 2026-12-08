@@ -153,7 +153,8 @@
           </g>
         </svg>
 
-<div id="drawingBanner" class="hidden absolute top-2 inset-x-1.5 mx-auto w-fit max-w-[calc(100%-12px)] bg-slate-900/90 backdrop-blur text-white px-2.5 py-1.5 rounded-xl shadow-lg flex items-center gap-1.5 text-xs z-20 overflow-x-auto">
+        <!-- 上部1行横並びバナー群 -->
+        <div id="drawingBanner" class="hidden absolute top-2 inset-x-1.5 mx-auto w-fit max-w-[calc(100%-12px)] bg-slate-900/90 backdrop-blur text-white px-2.5 py-1.5 rounded-xl shadow-lg flex items-center gap-1.5 text-xs z-20 overflow-x-auto">
           <span id="drawingGuideText" class="shrink-0 whitespace-nowrap">タップで頂点を追加</span>
           <button id="undoVertexBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-[11px] font-semibold">1つ戻す</button>
           <button id="finishDrawBtn" class="shrink-0 whitespace-nowrap px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold">確定</button>
@@ -177,7 +178,6 @@
           <button id="pointMoveToggleBtn" type="button" class="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg font-bold text-[11px] transition">位置固定中（タップで移動ON）</button>
         </div>
 
-        <!-- 複数選択・グループ操作バー -->
         <div id="multiSelectBar" class="hidden absolute top-2 inset-x-1.5 mx-auto w-fit max-w-[calc(100%-12px)] bg-white/95 backdrop-blur border border-indigo-300 px-2 py-1 rounded-xl shadow-lg flex items-center gap-1.5 text-xs z-20 overflow-x-auto">
           <span id="multiSelectCount" class="shrink-0 whitespace-nowrap font-bold text-indigo-700 text-[11px]">2個選択中</span>
           <button id="multiMoveToggleBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition">まとめて移動: OFF</button>
@@ -185,21 +185,6 @@
           <button id="ungroupBtn" type="button" class="hidden shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-white font-bold text-[11px]">グループ解除</button>
           <button id="multiDeleteBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]">一括撤去</button>
           <button id="multiClearBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-semibold text-[11px]">解除</button>
-        </div>
-        </div>
-
-        <div id="pointMoveBar" class="hidden absolute top-2 left-1/2 -translate-x-1/2 bg-white/95 backdrop-blur border border-slate-300 px-2.5 py-1.5 rounded-xl shadow-lg flex items-center gap-2 text-xs z-20 max-w-[94%]">
-          <button id="pointMoveToggleBtn" type="button" class="px-2.5 py-1 rounded-lg font-bold text-[11px] transition">位置固定中（タップで移動ON）</button>
-        </div>
-
-        <!-- 複数選択・グループ操作バー -->
-        <div id="multiSelectBar" class="hidden absolute top-2 left-1/2 -translate-x-1/2 bg-white/95 backdrop-blur border border-indigo-300 px-2.5 py-1.5 rounded-xl shadow-lg flex flex-wrap items-center justify-center gap-1.5 text-xs z-20 max-w-[94%]">
-          <span id="multiSelectCount" class="font-bold text-indigo-700 text-[11px]">2個選択中</span>
-          <button id="multiMoveToggleBtn" type="button" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition">まとめて移動: OFF</button>
-          <button id="groupBtn" type="button" class="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px]">グループ化</button>
-          <button id="ungroupBtn" type="button" class="hidden px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-white font-bold text-[11px]">グループ解除</button>
-          <button id="multiDeleteBtn" type="button" class="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]">一括撤去</button>
-          <button id="multiClearBtn" type="button" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-semibold text-[11px]">解除</button>
         </div>
 
         <div id="toast" class="hidden fixed bottom-16 left-1/2 -translate-x-1/2 bg-slate-900/90 text-white text-xs px-4 py-2 rounded-full shadow-lg z-50 pointer-events-none max-w-[90vw] text-center"></div>
@@ -225,13 +210,13 @@
         </button>
       </main>
 
-      <!-- 設定パネル -->
+      <!-- 設定パネル（スマホは下／PCは右） -->
       <aside id="rightPanel" class="hidden md:flex w-full md:w-80 h-[22vh] md:h-auto bg-white border-t-2 md:border-t-0 md:border-l border-slate-300 md:border-slate-200 flex-col shrink-0 z-20 shadow-lg md:shadow-sm transition-[height] duration-150">
         <div class="flex items-center border-b border-slate-200 bg-slate-50 shrink-0">
-          <button id="tabPropsBtn" class="flex-1 py-2 text-xs font-bold text-indigo-700 border-b-2 border-indigo-600 bg-white">描画・選択編集</button>
-          <button id="tabLayersBtn" class="flex-1 py-2 text-xs font-semibold text-slate-500 hover:text-slate-700">レイヤー・保存</button>
-          <button id="expandRightPanelBtn" class="md:hidden px-2.5 py-2 text-indigo-600 hover:text-indigo-800 font-bold text-xs shrink-0">▲ 広げる</button>
-          <button id="closeRightPanelBtn" class="md:hidden px-2.5 py-2 text-slate-500 hover:text-slate-800 font-bold text-xs shrink-0">▼ 閉じる</button>
+          <button id="tabPropsBtn" class="flex-1 py-2 px-1 text-[11px] sm:text-xs font-bold text-indigo-700 border-b-2 border-indigo-600 bg-white truncate">描画・編集</button>
+          <button id="tabLayersBtn" class="flex-1 py-2 px-1 text-[11px] sm:text-xs font-semibold text-slate-500 hover:text-slate-700 truncate">レイヤー・保存</button>
+          <button id="expandRightPanelBtn" class="md:hidden px-2 py-2 text-indigo-600 hover:text-indigo-800 font-bold text-[11px] shrink-0 whitespace-nowrap">▲ 広げる</button>
+          <button id="closeRightPanelBtn" class="md:hidden px-2 py-2 text-slate-500 hover:text-slate-800 font-bold text-[11px] shrink-0 whitespace-nowrap">▼ 閉じる</button>
         </div>
 
         <div id="panelProps" class="flex-1 overflow-y-auto p-3 space-y-3 text-xs"></div>
@@ -407,7 +392,7 @@
           <input id="newMapTitleInput" type="text" placeholder="エリア名（例: 都心部）" class="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white" />
           <input id="newMapIdInput" type="text" placeholder="URL用ID（空欄なら自動）" class="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono" />
         </div>
-        <input id="newMapDescInput" type="text" placeholder="メモを記入" class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white" />
+        <input id="newMapDescInput" type="text" placeholder="メモ（例: パスワードは〇〇に聞いてね）" class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white" />
         <div class="flex flex-wrap items-center gap-2 pt-0.5">
           <label class="flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
             <input id="newMapPrivateCheck" type="checkbox" class="accent-amber-600" />
@@ -430,7 +415,7 @@
       </label>
       <label class="block">
         <span class="text-slate-500 text-[11px]">メモ（一覧に表示されます）</span>
-        <input id="editMapDescInput" type="text" placeholder="メモを記入" class="w-full mt-0.5 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white" />
+        <input id="editMapDescInput" type="text" placeholder="例: パスワードは〇〇に聞いてね" class="w-full mt-0.5 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white" />
       </label>
       <label class="block">
         <span class="text-slate-500 text-[11px]">URL用ID（変更すると新IDへデータを移行します）</span>
@@ -451,15 +436,12 @@
     </div>
   </div>
 
-<!-- オブジェクト一覧パネル（右端ドック・折りたたみ対応） -->
+  <!-- オブジェクト一覧パネル（右端ドック・折りたたみ対応） -->
   <div id="objectListModal" class="hidden fixed top-12 bottom-2 right-0 z-40 flex items-center pointer-events-none">
-    <!-- 折りたたみ／展開タブ -->
     <button id="toggleObjectListFoldBtn" type="button" class="pointer-events-auto bg-slate-800 hover:bg-slate-700 text-white px-1.5 py-3 rounded-l-xl shadow-lg text-[10px] font-bold flex flex-col items-center gap-1 border-y border-l border-slate-600" title="折りたたむ／広げる">
       <span id="objListFoldArrow">▶</span>
       <span style="writing-mode:vertical-rl;">一覧</span>
     </button>
-
-    <!-- パネル本体 -->
     <div id="objectListDrawer" class="pointer-events-auto bg-white/95 backdrop-blur border-l border-y border-slate-300 shadow-2xl w-[66vw] sm:w-72 max-w-[300px] h-full flex flex-col overflow-hidden text-xs">
       <div class="px-3 py-2 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
         <div class="min-w-0">
@@ -468,7 +450,6 @@
         </div>
         <button id="closeObjectListBtn" class="w-6 h-6 rounded-lg hover:bg-slate-200 text-slate-500 font-bold shrink-0">✕</button>
       </div>
-
       <div class="p-2 border-b border-slate-200 bg-slate-50/70 flex gap-1 shrink-0">
         <select id="objFilterType" class="px-1.5 py-1 border border-slate-300 rounded-lg bg-white text-[10px]">
           <option value="all">すべて</option>
@@ -483,10 +464,7 @@
         </select>
         <input id="objSearchInput" type="text" placeholder="名前で検索..." class="flex-1 min-w-0 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[10px]" />
       </div>
-
       <div id="objectListBody" class="flex-1 overflow-y-auto p-2 space-y-1"></div>
-
-      <!-- パワポ風の前後順＆グループ操作フッター -->
       <div class="p-2 border-t border-slate-200 bg-slate-50 space-y-1.5 shrink-0">
         <div class="grid grid-cols-4 gap-1">
           <button id="objZFrontBtn" type="button" class="py-1 rounded border border-slate-300 bg-white hover:bg-indigo-50 text-[10px] font-bold">最前面</button>
