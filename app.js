@@ -992,8 +992,9 @@ function renderLayer(type) {
   });
 }
 
-function renderDraftLayer() {
+　function renderDraftLayer() {
   const g = document.getElementById('layer-draft');
+  g.setAttribute('pointer-events', 'none');
   g.innerHTML = '';
 
   if (state.drawingPoints.length > 0) {
@@ -1975,8 +1976,12 @@ svgEl.addEventListener('touchend', e => {
       else if (['station', 'symbol', 'text'].includes(state.tool)) placePointToolItem(clientToWorld(x, y));
       else if (['rail', 'road', 'boundary', 'river', 'terrain'].includes(state.tool)) placeDrawingVertex(clientToWorld(x, y));
     }
-    touchTapCandidate = null; handlePointerUp();
+touchTapCandidate = null; handlePointerUp();
   }
+});
+
+svgEl.addEventListener('touchcancel', () => {
+  pinchState = null; touchTapCandidate = null; handlePointerUp();
 });
 
 svgEl.addEventListener('dblclick', () => { if (state.drawingPoints.length) finishDrawing(); });
