@@ -121,6 +121,21 @@ function ensureExpandButton() {
   return btn;
 }
 
+function ensureCurveModeButton() {
+  const moveBtn = document.getElementById('vModeMoveBtn');
+  if (moveBtn) moveBtn.textContent = '頂点を移動';
+  let curveBtn = document.getElementById('vModeCurveBtn');
+  if (!curveBtn && moveBtn && moveBtn.parentNode) {
+    curveBtn = document.createElement('button');
+    curveBtn.id = 'vModeCurveBtn';
+    curveBtn.type = 'button';
+    curveBtn.textContent = 'カーブ傾き';
+    curveBtn.className = 'px-2 py-1 rounded-lg font-bold text-[11px] transition bg-slate-100 text-slate-600 hover:bg-slate-200';
+    moveBtn.parentNode.insertBefore(curveBtn, moveBtn.nextSibling);
+  }
+  return curveBtn;
+}
+
 function applyMobilePanelHeight() {
   if (!rightPanelEl) return;
   if (window.innerWidth >= 768) {
@@ -392,9 +407,9 @@ function isNearBBox(pts, worldPt, pad) {
   return worldPt.x >= minX - pad && worldPt.x <= maxX + pad && worldPt.y >= minY - pad && worldPt.y <= maxY + pad;
 }
 
-function findSnapPoint(worldPt, excludeId = null) {
+function findSnapPoint(worldPt, excludeId = null, tight = false) {
   if (!state.snapEnabled || shiftPressed) return null;
-  const threshold = 16 / state.zoom;
+  const threshold = (tight ? 11 : 16) / state.zoom;
   const bboxPad = threshold + 60;
   let best = null;
   for (const item of Object.values(state.items)) {
@@ -527,27 +542,46 @@ function saveMeta() {
 }
 
 // ==================== 選択中バー制御 ====================
-function setVertexMode(mode) { state.vertexMode = mode; if (mode !== 'move') state.selectedVertexIdx = null; updateSelectionBars(); renderAll(); }
+function setVertexMode(mode) {
+  state.vertexMode = mode;
+  const sel = state.items[state.selectedId];
+  if (mode === 'curve' && sel?.points?.length) {
+    if (state.selectedVertexIdx === null || !sel.points[state.selectedVertexIdx]) {
+      state.selectedVertexIdx = Math.floor(sel.points.length / 2);
+    }
+  } else if (mode !== 'move') {
+    state.selectedVertexIdx = null;
+  }
+  updateSelectionBars(); renderAll();
+}
 
 function updateSelectionBars() {
   const vBar = document.getElementById('vertexEditBar'), pBar = document.getElementById('pointMoveBar'), sel = state.items[state.selectedId];
+  const curveBtn = ensureCurveModeButton();
   const isLineEditable = state.tool === 'select' && sel && Array.isArray(sel.points) && sel.points.length >= 2 && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin || sel.terrainType === 'district');
+
   if (isLineEditable) {
+    if (!sel.curved && state.vertexMode === 'curve') state.vertexMode = 'move';
     vBar.classList.remove('hidden');
     const cls = (active, activeCls) => `px-2 py-1 rounded-lg font-bold text-[11px] transition ${active ? activeCls : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`;
     document.getElementById('vModeMoveBtn').className  = cls(state.vertexMode === 'move',   'bg-indigo-600 text-white shadow');
+    if (curveBtn) {
+      curveBtn.style.display = sel.curved ? '' : 'none';
+      curveBtn.className = cls(state.vertexMode === 'curve', 'bg-orange-500 text-white shadow');
+    }
     document.getElementById('vModeShiftBtn').className = cls(state.vertexMode === 'shift',  'bg-sky-600 text-white shadow');
     document.getElementById('vModeAddBtn').className   = cls(state.vertexMode === 'add',    'bg-emerald-600 text-white shadow');
     document.getElementById('vModeDelBtn').className   = cls(state.vertexMode === 'delete', 'bg-rose-600 text-white shadow');
 
     const actBox = document.getElementById('vertexSelectedActions');
-    if (state.vertexMode === 'move' && state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
+    if ((state.vertexMode === 'move' || state.vertexMode === 'curve') && state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
       actBox.classList.remove('hidden');
       const pt = sel.points[state.selectedVertexIdx], isSmooth = pt.smooth !== false, smBtn = document.getElementById('vToggleSmoothBtn');
-      smBtn.style.display = sel.curved ? '' : 'none';
+      const showCurveBtns = state.vertexMode === 'curve' && sel.curved;
+      smBtn.style.display = showCurveBtns ? '' : 'none';
       smBtn.textContent = isSmooth ? '連動: ON' : '片側折れ';
       smBtn.className = isSmooth ? 'px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold' : 'px-2 py-1 rounded-lg bg-slate-200 border border-slate-400 text-slate-800 text-[10px] font-bold';
-      document.getElementById('vResetHandleBtn').style.display = sel.curved ? '' : 'none';
+      document.getElementById('vResetHandleBtn').style.display = showCurveBtns ? '' : 'none';
     } else actBox.classList.add('hidden');
   } else vBar.classList.add('hidden');
 
@@ -708,7 +742,6 @@ function fastUpdateDraggingItem(it) {
       const idx = draggingVertex.index, p = it.points[idx];
       if (p) {
         document.querySelectorAll(`[data-v-circle="${idx}"]`).forEach(c => { c.setAttribute('cx', p.x); c.setAttribute('cy', p.y); });
-        if (it.curved && state.selectedVertexIdx === idx) updateSelectedVertexHandlesFast(it, idx);
       }
       updateSnapCircleFast();
     } else if (draggingHandle && draggingHandle.id === it.id) {
@@ -726,7 +759,7 @@ function fastUpdateDraggingItem(it) {
 function updateSelectedVertexHandlesFast(it, idx) {
   const p = it.points[idx];
   if (!p) return;
-  const isPoly = it.type === 'terrain', z = state.zoom, sz = 9 / z;
+  const isPoly = it.type === 'terrain', z = state.zoom, sz = 10 / z;
   const { hIn, hOut } = getEffectiveHandles(it.points, idx, isPoly);
   [['hIn', hIn], ['hOut', hOut]].forEach(([kind, h]) => {
     const hx = p.x + h.x, hy = p.y + h.y;
@@ -989,15 +1022,16 @@ function renderDraftLayer() {
       if (np && np.dist < 32 / z) g.appendChild(createSvg('circle', { cx: np.x, cy: np.y, r: 7 / z, fill: 'rgba(16,185,129,0.35)', stroke: '#059669', 'stroke-width': 2 / z, 'pointer-events': 'none' }));
     }
 
-    if (state.vertexMode === 'move' && sel.curved && state.selectedVertexIdx !== null && pts[state.selectedVertexIdx]) {
+    // カーブ傾きモードのときだけベジェハンドルを表示
+    if (state.vertexMode === 'curve' && sel.curved && state.selectedVertexIdx !== null && pts[state.selectedVertexIdx]) {
       const idx = state.selectedVertexIdx, p = pts[idx];
       const { hIn, hOut } = getEffectiveHandles(pts, idx, isPoly);
       const drawHandle = (kind, h) => {
-        const hx = p.x + h.x, hy = p.y + h.y, sz = 9 / z;
-        g.appendChild(createSvg('line', { 'data-bh-line': kind, x1: p.x, y1: p.y, x2: hx, y2: hy, stroke: '#f97316', 'stroke-width': 1.8 / z, 'stroke-dasharray': `${4/z} ${2.5/z}`, 'pointer-events': 'none' }));
+        const hx = p.x + h.x, hy = p.y + h.y, sz = 10 / z;
+        g.appendChild(createSvg('line', { 'data-bh-line': kind, x1: p.x, y1: p.y, x2: hx, y2: hy, stroke: '#f97316', 'stroke-width': 2 / z, 'stroke-dasharray': `${4/z} ${2.5/z}`, 'pointer-events': 'none' }));
         const hg = createSvg('g', { class: 'bezier-handle', 'data-item-id': sel.id, 'data-vertex-index': idx, 'data-handle-kind': kind, style: 'cursor:grab' });
-        hg.appendChild(createSvg('circle', { 'data-bh-hit': kind, cx: hx, cy: hy, r: 20 / z, fill: 'transparent' }));
-        hg.appendChild(createSvg('rect', { 'data-bh-rect': kind, x: hx - sz/2, y: hy - sz/2, width: sz, height: sz, rx: 1.5/z, fill: '#ffffff', stroke: '#ea580c', 'stroke-width': 2.2 / z }));
+        hg.appendChild(createSvg('circle', { 'data-bh-hit': kind, cx: hx, cy: hy, r: 22 / z, fill: 'transparent' }));
+        hg.appendChild(createSvg('rect', { 'data-bh-rect': kind, x: hx - sz/2, y: hy - sz/2, width: sz, height: sz, rx: 2/z, fill: '#fff7ed', stroke: '#ea580c', 'stroke-width': 2.4 / z }));
         g.appendChild(hg);
       };
       if (isPoly || idx > 0) drawHandle('hIn', hIn);
@@ -1005,10 +1039,12 @@ function renderDraftLayer() {
     }
 
     pts.forEach((p, i) => {
-      const isSelV = state.vertexMode === 'move' && state.selectedVertexIdx === i, isDelMode = state.vertexMode === 'delete';
-      const vg = createSvg('g', { class: 'vertex-handle', 'data-item-id': sel.id, 'data-vertex-index': i, style: isDelMode ? 'cursor:pointer' : 'cursor:move' });
-      vg.appendChild(createSvg('circle', { 'data-v-circle': i, cx: p.x, cy: p.y, r: 20 / z, fill: 'transparent' }));
-      vg.appendChild(createSvg('circle', { 'data-v-circle': i, cx: p.x, cy: p.y, r: (isSelV ? 7.5 : 6) / z, fill: isDelMode ? '#ffe4e6' : (isSelV ? '#f97316' : '#ffffff'), stroke: isDelMode ? '#e11d48' : (isSelV ? '#ffffff' : '#2563eb'), 'stroke-width': 2.2 / z }));
+      const isSelV = (state.vertexMode === 'move' || state.vertexMode === 'curve') && state.selectedVertexIdx === i;
+      const isDelMode = state.vertexMode === 'delete';
+      const isCurveMode = state.vertexMode === 'curve';
+      const vg = createSvg('g', { class: 'vertex-handle', 'data-item-id': sel.id, 'data-vertex-index': i, style: isDelMode || isCurveMode ? 'cursor:pointer' : 'cursor:move' });
+      vg.appendChild(createSvg('circle', { 'data-v-circle': i, cx: p.x, cy: p.y, r: 22 / z, fill: 'transparent' }));
+      vg.appendChild(createSvg('circle', { 'data-v-circle': i, cx: p.x, cy: p.y, r: (isSelV ? 8.5 : 7) / z, fill: isDelMode ? '#ffe4e6' : (isSelV ? (isCurveMode ? '#f97316' : '#4f46e5') : '#ffffff'), stroke: isDelMode ? '#e11d48' : (isSelV ? '#ffffff' : '#2563eb'), 'stroke-width': 2.4 / z }));
       if (isDelMode) {
         const xTxt = createSvg('text', { x: p.x, y: p.y, 'text-anchor': 'middle', 'dominant-baseline': 'central', fill: '#e11d48', 'font-size': 9 / z, 'font-weight': 900, 'pointer-events': 'none' });
         xTxt.textContent = '×'; vg.appendChild(xTxt);
@@ -1174,10 +1210,10 @@ function renderRightPanel() {
       <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-slate-600">
         <div class="font-bold text-slate-800">操作ガイド</div>
         <ul class="list-disc pl-4 space-y-1 text-[11px]">
+          <li><b>頂点を移動</b>：線を選ぶと丸（○）が出るので、そのままドラッグして動かせます</li>
+          <li><b>カーブ傾き</b>：上の「カーブ傾き」ボタンに切り替えるとオレンジの□で曲がりを調整できます</li>
           <li><b>自動選択</b>：作成ツール中でも置いた駅・線・文字を押すと選択編集になります</li>
-          <li><b>頂点の移動</b>：線を選択し、頂点（○）の近くをドラッグして移動</li>
           <li><b>鉄道・バスの破線</b>：鉄道ツールのプリセットまたは「線種・破線パターン」から選択可</li>
-          <li><b>国道おにぎり・県道ヘキサ</b>：記号ツールの「交通・標識」から選択し、番号を入力</li>
         </ul>
       </div>`;
     return;
@@ -1708,21 +1744,23 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
     const sel = state.items[state.selectedId];
     const isLineEditable = sel && Array.isArray(sel.points) && ((sel.type !== 'terrain' && sel.type !== 'river') || state.isAdmin || sel.terrainType === 'district');
 
+    // 1. 線全体の移動モード
     if (isLineEditable && state.vertexMode === 'shift') { startLineShiftDrag(sel, world); return; }
 
+    // 2. 駅・記号・文字の移動ONモード
     if (sel && ['station', 'symbol', 'text'].includes(sel.type) && state.pointMoveUnlocked) {
       draggingItem = { id: sel.id, kind: 'point', startX: world.x, startY: world.y, origX: sel.x, origY: sel.y, moved: false };
       return;
     }
 
-    // 頂点の追加・削除モード
+    // 3. 頂点の追加・削除モード
     if (isLineEditable && (state.vertexMode === 'add' || state.vertexMode === 'delete')) {
       let nearIdx = -1, nearDist = Infinity;
       sel.points.forEach((p, i) => { const d = Math.hypot(world.x - p.x, world.y - p.y); if (d < nearDist) { nearDist = d; nearIdx = i; } });
-      const nearVertexThreshold = 20 / state.zoom, np = findNearestOnItem(sel, world);
+      const nearVertexThreshold = 22 / state.zoom, np = findNearestOnItem(sel, world);
       if (state.vertexMode === 'add') {
         if (nearDist < nearVertexThreshold && np) { openVertexChoiceModal(sel, nearIdx, np.segIdx, { x: np.x, y: np.y }); return; }
-        if (np && np.dist < 32 / state.zoom) { addVertexAt(sel, np.segIdx, { x: np.x, y: np.y }); return; }
+        if (np && np.dist < 34 / state.zoom) { addVertexAt(sel, np.segIdx, { x: np.x, y: np.y }); return; }
       } else if (state.vertexMode === 'delete' && nearDist < nearVertexThreshold) {
         const crowded = sel.points.filter((p, i) => i !== nearIdx && Math.hypot(p.x - sel.points[nearIdx].x, p.y - sel.points[nearIdx].y) < 22 / state.zoom).length > 0;
         if (crowded && np) openVertexChoiceModal(sel, nearIdx, np.segIdx, { x: np.x, y: np.y }); else removeVertex(sel.id, nearIdx);
@@ -1730,37 +1768,48 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
       }
     }
 
-// 頂点・端点とベジェハンドルの掴み判定（頂点・端点の真上は常に頂点移動を優先）
+    // 4. 頂点を移動モード（傾きハンドルには一切邪魔されず、頂点・端点だけを確実に掴む）
     if (isLineEditable && state.vertexMode === 'move') {
       let nearIdx = -1, nearDist = Infinity;
       sel.points.forEach((p, i) => {
         const d = Math.hypot(world.x - p.x, world.y - p.y);
         if (d < nearDist) { nearDist = d; nearIdx = i; }
       });
+      if (nearIdx !== -1 && nearDist < 56 / state.zoom) {
+        state.selectedVertexIdx = nearIdx;
+        draggingVertex = { id: sel.id, index: nearIdx };
+        updateSelectionBars(); renderDraftLayer();
+        return;
+      }
+    }
 
-      let nearHandleKind = null, nearHandleDist = Infinity;
-      if (sel.curved && state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
+    // 5. カーブ傾きモード（オレンジの□ハンドルだけドラッグ、他の頂点タップは選択切替のみ）
+    if (isLineEditable && state.vertexMode === 'curve' && sel.curved) {
+      if (state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
         const idx = state.selectedVertexIdx, p = sel.points[idx], isPoly = sel.type === 'terrain';
         const { hIn, hOut } = getEffectiveHandles(sel.points, idx, isPoly);
-        const hThresh = 28 / state.zoom;
+        const hThresh = 40 / state.zoom;
+        let bestKind = null, bestDist = Infinity;
         if (isPoly || idx > 0) {
           const dIn = Math.hypot(world.x - (p.x + hIn.x), world.y - (p.y + hIn.y));
-          if (dIn < hThresh && dIn < nearHandleDist) { nearHandleDist = dIn; nearHandleKind = 'hIn'; }
+          if (dIn < hThresh && dIn < bestDist) { bestDist = dIn; bestKind = 'hIn'; }
         }
         if (isPoly || idx < sel.points.length - 1) {
           const dOut = Math.hypot(world.x - (p.x + hOut.x), world.y - (p.y + hOut.y));
-          if (dOut < hThresh && dOut < nearHandleDist) { nearHandleDist = dOut; nearHandleKind = 'hOut'; }
+          if (dOut < hThresh && dOut < bestDist) { bestDist = dOut; bestKind = 'hOut'; }
+        }
+        if (bestKind) {
+          draggingHandle = { id: sel.id, index: idx, kind: bestKind };
+          return;
         }
       }
-
-      if (nearHandleKind && nearDist >= 16 / state.zoom && nearHandleDist + (6 / state.zoom) < nearDist) {
-        draggingHandle = { id: sel.id, index: state.selectedVertexIdx, kind: nearHandleKind };
-        return;
-      }
-
+      let nearIdx = -1, nearDist = Infinity;
+      sel.points.forEach((p, i) => {
+        const d = Math.hypot(world.x - p.x, world.y - p.y);
+        if (d < nearDist) { nearDist = d; nearIdx = i; }
+      });
       if (nearIdx !== -1 && nearDist < 42 / state.zoom) {
         state.selectedVertexIdx = nearIdx;
-        draggingVertex = { id: sel.id, index: nearIdx };
         updateSelectionBars(); renderDraftLayer();
         return;
       }
@@ -1828,7 +1877,7 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
   if (draggingVertex) {
     const it = state.items[draggingVertex.id];
     if (it?.points[draggingVertex.index]) {
-      const snap = it.type !== 'terrain' ? findSnapPoint(world, it.id) : null;
+      const snap = it.type !== 'terrain' ? findSnapPoint(world, it.id, true) : null;
       state.snapTarget = snap; const pt = snap || world;
       it.points[draggingVertex.index].x = round1(pt.x);
       it.points[draggingVertex.index].y = round1(pt.y);
@@ -1846,7 +1895,7 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
       if (draggingItem.moved) {
         if (draggingItem.kind === 'point') {
           const raw = { x: draggingItem.origX + dx, y: draggingItem.origY + dy };
-          const snap = it.type === 'station' ? findSnapPoint(raw, it.id) : null;
+          const snap = it.type === 'station' ? findSnapPoint(raw, it.id, true) : null;
           state.snapTarget = snap; const pt = snap || raw;
           it.x = round1(pt.x); it.y = round1(pt.y);
         } else if (draggingItem.kind === 'points') {
@@ -1943,7 +1992,9 @@ containerEl.addEventListener('wheel', e => {
 const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el[ev] = fn; };
 
 on('syncStatusBtn', 'onclick', () => showToast(state.syncDetail, 4000));
-on('vModeMoveBtn', 'onclick', () => setVertexMode('move'));
+on('vModeMoveBtn', 'onclick', () => { setVertexMode('move'); showToast('丸（○）をドラッグして頂点・端点を移動できます'); });
+const curveBtn = ensureCurveModeButton();
+if (curveBtn) curveBtn.onclick = () => { setVertexMode('curve'); showToast('オレンジの□をドラッグしてカーブの傾きを調整'); };
 on('vModeShiftBtn', 'onclick', () => { setVertexMode('shift'); showToast('ドラッグして丸ごと移動できます'); });
 on('vModeAddBtn', 'onclick', () => { setVertexMode('add'); showToast('線の上をタップして頂点を追加'); });
 on('vModeDelBtn', 'onclick', () => { setVertexMode('delete'); showToast('消したい頂点をタップ'); });
@@ -1969,7 +2020,7 @@ const closeChoiceModal = () => { document.getElementById('vertexChoiceModal')?.c
 on('choiceCancelBtn', 'onclick', closeChoiceModal);
 on('choiceAddVertexBtn', 'onclick', () => { if (pendingChoice) addVertexAt(pendingChoice.item, pendingChoice.insertSegIdx, pendingChoice.insertPt); closeChoiceModal(); });
 on('choiceDelVertexBtn', 'onclick', () => { if (pendingChoice) removeVertex(pendingChoice.item.id, pendingChoice.nearIdx); closeChoiceModal(); });
-on('choiceSelectVertexBtn', 'onclick', () => { if (pendingChoice) { state.vertexMode = 'move'; state.selectedVertexIdx = pendingChoice.nearIdx; updateSelectionBars(); renderDraftLayer(); } closeChoiceModal(); });
+on('choiceSelectVertexBtn', 'onclick', () => { if (pendingChoice) { state.vertexMode = 'curve'; state.selectedVertexIdx = pendingChoice.nearIdx; updateSelectionBars(); renderDraftLayer(); } closeChoiceModal(); });
 
 on('expQuality', 'oninput', e => { const el = document.getElementById('expQualityVal'); if (el) el.textContent = e.target.value; });
 on('exportImageBtn', 'onclick', exportMapImage);
