@@ -258,17 +258,17 @@ export function renderLayer(type) {
         stroke: isSel ? selCol : (it.color || '#2563eb'),
         'stroke-width': isSel ? Math.max(sw + 1.5, 2.5) : sw,
         'stroke-dasharray': it.dash || '',
-        'stroke-linejoin': 'round',
+        'stroke-linejoin': it.strokeJoin || 'round',
+        'stroke-miterlimit': 10,
         'data-id': it.id, class: 'selectable-item', style: 'cursor:pointer'
       }));
       if (it.showLabel && it.name && pts.length >= 3) {
         const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
         const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
-        const tx = createSvg('text', {
-          'data-terrain-label': it.id, x: cx, y: cy, 'text-anchor':'middle', 'dominant-baseline':'central',
-          'font-size': it.labelSize || 12, 'font-weight': 700, fill: '#1e293b', class:'map-halo-sm', 'pointer-events':'none'
-        });
-        tx.textContent = it.name; sg.appendChild(tx);
+        const useHalo = it.halo !== false && (it.haloWidth ?? 3) > 0;
+          const haloStyle = useHalo ? `paint-order:stroke fill;stroke:${it.haloColor || '#ffffff'};stroke-width:${it.haloWidth ?? 3}px;stroke-linejoin:round;stroke-linecap:round;` : '';
+          const tx = createSvg('text', { x: cfg.x, y: cfg.y, 'text-anchor': cfg.anchor, 'dominant-baseline': cfg.base, 'font-size': fs, 'font-weight': fw, fill: col, style: `font-family:${ff};${haloStyle}` });
+          tx.textContent = it.name; sg.appendChild(tx);
       }
       g.appendChild(sg);
     } else if (type === 'river') {
@@ -372,21 +372,32 @@ export function renderLayer(type) {
     } else if (type === 'text') {
       const tg = createSvg('g', { transform: `translate(${it.x}, ${it.y}) rotate(${it.rotate || 0})`, 'data-point-id': it.id, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:pointer` });
       const inner = createSvg('g', { transform: it.italic ? 'skewX(-12)' : '' }), ff = getFontFamily(it.fontId);
-      const txtStr = it.text || 'テキスト', sz = it.size || 16, boxW = getEffectiveTextBoxWidth(it), boxH = sz + 14, align = it.align || 'center';
-      let txX = 0, anchor = 'middle';
-      if (align === 'left') { txX = -boxW / 2 + 4; anchor = 'start'; } else if (align === 'right') { txX = boxW / 2 - 4; anchor = 'end'; }
+      const txtStr = it.text || 'テキスト', sz = it.size || 16, isVert = !!it.vertical, align = it.align || 'center';
+      const boxLen = getEffectiveTextBoxWidth(it);
+      const rectW = isVert ? (sz + 14) : boxLen;
+      const rectH = isVert ? boxLen : (sz + 14);
+      let txX = 0, txY = 0, anchor = 'middle';
+      if (isVert) {
+        if (align === 'left') { txY = -rectH / 2 + 4; anchor = 'start'; }
+        else if (align === 'right') { txY = rectH / 2 - 4; anchor = 'end'; }
+      } else {
+        if (align === 'left') { txX = -rectW / 2 + 4; anchor = 'start'; }
+        else if (align === 'right') { txX = rectW / 2 - 4; anchor = 'end'; }
+      }
       const useHalo = it.halo !== false && (it.haloWidth ?? 4) > 0;
       const haloStyle = useHalo ? `paint-order:stroke fill;stroke:${it.haloColor || '#ffffff'};stroke-width:${it.haloWidth ?? 4}px;stroke-linejoin:round;stroke-linecap:round;` : '';
-      const txAttrs = { x: txX, y: 0, 'text-anchor': anchor, 'dominant-baseline': 'central', 'font-size': sz, 'font-weight': it.bold ? 700 : 400, 'font-style': it.italic ? 'italic' : 'normal', fill: it.color || '#1e293b', style: `font-family:${ff};${haloStyle}` };
-      if (align === 'justify' && txtStr.length >= 2) { txAttrs.textLength = Math.max(20, boxW - 8); txAttrs.lengthAdjust = 'spacing'; }
+      const vertStyle = isVert ? 'writing-mode:vertical-rl;text-orientation:upright;' : '';
+      const txAttrs = { x: txX, y: txY, 'text-anchor': anchor, 'dominant-baseline': 'central', 'font-size': sz, 'font-weight': it.bold ? 700 : 400, 'font-style': it.italic ? 'italic' : 'normal', fill: it.color || '#1e293b', style: `font-family:${ff};${vertStyle}${haloStyle}` };
+      if (align === 'justify' && txtStr.length >= 2) { txAttrs.textLength = Math.max(20, boxLen - 8); txAttrs.lengthAdjust = 'spacing'; }
       else txAttrs['letter-spacing'] = `${it.spacing || 0}px`;
       const tx = createSvg('text', txAttrs); tx.textContent = txtStr; inner.appendChild(tx); tg.appendChild(inner);
-      tg.appendChild(createSvg('rect', { x: -boxW / 2, y: -boxH / 2, width: boxW, height: boxH, rx: 4, fill: isSel ? 'rgba(79,70,229,0.06)' : 'transparent', stroke: isSel ? selCol : 'none', 'stroke-width': 1.5, 'stroke-dasharray': isSel ? '4 2' : '' }));
+      tg.appendChild(createSvg('rect', { x: -rectW / 2, y: -rectH / 2, width: rectW, height: rectH, rx: 4, fill: isSel ? 'rgba(79,70,229,0.06)' : 'transparent', stroke: isSel ? selCol : 'none', 'stroke-width': 1.5, 'stroke-dasharray': isSel ? '4 2' : '' }));
       if (isSel && state.selectedIds.length === 1) {
         const hs = 9 / state.zoom;
         ['left', 'right'].forEach(side => {
-          const hx = side === 'left' ? -boxW / 2 : boxW / 2;
-          tg.appendChild(createSvg('rect', { x: hx - hs / 2, y: -hs / 2, width: hs, height: hs, rx: 1.5 / state.zoom, fill: '#10b981', stroke: '#ffffff', 'stroke-width': 1.8 / state.zoom, 'pointer-events': 'none' }));
+          const hx = isVert ? 0 : (side === 'left' ? -rectW / 2 : rectW / 2);
+          const hy = isVert ? (side === 'left' ? -rectH / 2 : rectH / 2) : 0;
+          tg.appendChild(createSvg('rect', { x: hx - hs / 2, y: hy - hs / 2, width: hs, height: hs, rx: 1.5 / state.zoom, fill: '#10b981', stroke: '#ffffff', 'stroke-width': 1.8 / state.zoom, 'pointer-events': 'none' }));
         });
       }
       g.appendChild(tg);
