@@ -18,6 +18,8 @@ import {
   openSearchModal, openNewMapModal,
   pickColorFromItem, initUIEvents
 } from "./ui.js";
+import { initBackupUI, maybeRunDailyAutoBackup } from "./backup.js";
+import { initSvgImportUI } from "./svgImport.js";
 
 dom.containerEl.style.backgroundColor = MAPPLE_BG;
 
@@ -166,7 +168,7 @@ function toggleMultiSelectMode() {
 
 // ==================== モジュール間フック登録 ====================
 Object.assign(hooks, {
-  saveItem, deleteItemsBatch, recordHistory, centerOnItem,
+  saveItem, deleteItemsBatch, recordHistory, centerOnItem, maybeRunDailyAutoBackup,
   openRoomLockModal, updateCurrentMapHeader, renderMapRegistryList,
   renderAll, renderBaseImages, renderBaseImageList,
   applyLayerOrder, renderLayerOrderUI, renderRightPanel, updateSelectionBars,
@@ -632,6 +634,8 @@ window.addEventListener('keyup', e => {
 
 // ==================== 起動 ====================
 initUIEvents();
+initBackupUI();
+initSvgImportUI();
 updateHistoryButtons();
 applyLayerOrder();
 renderLayerOrderUI();
@@ -639,3 +643,4 @@ applyMobilePanelHeight();
 updateViewport();
 renderRightPanel();
 initFirebase();
+setTimeout(() => maybeRunDailyAutoBackup(false), 5000);
