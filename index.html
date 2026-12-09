@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>空想地図 マップル風ベクター地図エディタ</title>
+  <title>空想地図 作成エディタ</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/@turf/turf@7/turf.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -48,7 +48,7 @@
     <div class="flex items-center gap-2 min-w-0">
       <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-emerald-400 flex items-center justify-center font-black text-xs shadow shrink-0">地</div>
       <div class="leading-tight truncate hidden lg:block">
-        <div class="font-bold text-sm tracking-tight truncate">空想地図 マップル風エディタ</div>
+        <div class="font-bold text-sm tracking-tight truncate">空想地図 作成エディタ</div>
         <div class="text-[10px] text-slate-400">エリア分割・ベジェ曲線・図形・グループ化・リアルタイム共有</div>
       </div>
     </div>
@@ -228,7 +228,23 @@
           ▲ 設定・保存
         </button>
       </main>
-
+　　　　<!-- オブジェクト一覧＆画像オブジェクト・SVG・バックアップ -->
+          <div class="space-y-1.5">
+            <button id="openObjectListBtn" type="button" class="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold shadow-xs">
+              オブジェクト一覧（分類フォルダ・グループ管理）を開く
+            </button>
+            <label class="block w-full text-center py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-xs">
+              ＋ 画像をオブジェクトとして追加
+              <input id="objImageInput2" type="file" accept="image/*,.svg" multiple class="hidden" />
+            </label>
+            <label class="block w-full text-center py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold cursor-pointer shadow-xs">
+              📥 Google図形描画（SVG）を取り込む
+              <input id="svgImportFileInput" type="file" accept=".svg,image/svg+xml" class="hidden" />
+            </label>
+            <button id="openBackupModalBtn" type="button" class="w-full py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold shadow-xs">
+              🛡 バックアップ管理・復元（5日自動保存）
+            </button>
+          </div>
       <!-- 設定パネル（スマホは下／PCは右） -->
       <aside id="rightPanel" class="hidden md:flex w-full md:w-80 h-[22vh] md:h-auto bg-white border-t-2 md:border-t-0 md:border-l border-slate-300 md:border-slate-200 flex-col shrink-0 z-20 shadow-lg md:shadow-sm transition-[height] duration-150">
         <div class="flex items-center border-b border-slate-200 bg-slate-50 shrink-0">
@@ -241,16 +257,7 @@
         <div id="panelProps" class="flex-1 overflow-y-auto p-3 space-y-3 text-xs"></div>
 
         <div id="panelLayers" class="hidden flex-1 overflow-y-auto p-3 space-y-4 text-xs">
-          <!-- オブジェクト一覧＆画像オブジェクト追加 -->
-          <div class="space-y-1.5">
-            <button id="openObjectListBtn" type="button" class="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold shadow-xs">
-              オブジェクト一覧（選択・グループ管理）を開く
-            </button>
-            <label class="block w-full text-center py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-xs">
-              ＋ 画像をオブジェクトとして追加
-              <input id="objImageInput2" type="file" accept="image/*,.svg" multiple class="hidden" />
-            </label>
-          </div>
+          
 
           <!-- 画像書き出し -->
           <section class="space-y-2 p-2.5 rounded-xl bg-indigo-50/60 border border-indigo-200">
@@ -486,21 +493,26 @@
           <button id="closeObjectListBtn" class="w-6 h-6 rounded-lg hover:bg-slate-200 text-slate-500 font-bold shrink-0">✕</button>
         </div>
       </div>
-      <div class="p-2 border-b border-slate-200 bg-slate-50/70 flex gap-1 shrink-0">
-        <select id="objFilterType" class="px-1.5 py-1 border border-slate-300 rounded-lg bg-white text-[10px]">
-          <option value="all">すべて</option>
-          <option value="rail">鉄道</option>
-          <option value="station">駅</option>
-          <option value="road">道路</option>
-          <option value="symbol">記号</option>
-          <option value="text">文字</option>
-          <option value="shape">図形</option>
-          <option value="image">画像</option>
-          <option value="boundary">境界線</option>
-          <option value="terrain">地形</option>
-          <option value="river">河川</option>
-        </select>
-        <input id="objSearchInput" type="text" placeholder="名前で検索..." class="flex-1 min-w-0 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[10px]" />
+      <div class="p-2 border-b border-slate-200 bg-slate-50/70 space-y-1 shrink-0">
+        <div class="flex gap-1">
+          <select id="objFilterType" class="px-1.5 py-1 border border-slate-300 rounded-lg bg-white text-[10px]">
+            <option value="all">全種別</option>
+            <option value="rail">鉄道</option>
+            <option value="station">駅</option>
+            <option value="road">道路</option>
+            <option value="symbol">記号</option>
+            <option value="text">文字</option>
+            <option value="shape">図形</option>
+            <option value="image">画像</option>
+            <option value="boundary">境界線</option>
+            <option value="terrain">地形</option>
+            <option value="river">河川</option>
+          </select>
+          <select id="objFilterCat" class="flex-1 min-w-0 px-1.5 py-1 border border-slate-300 rounded-lg bg-white text-[10px]">
+            <option value="all">分類: すべて</option>
+          </select>
+        </div>
+        <input id="objSearchInput" type="text" placeholder="名前・分類で検索..." class="w-full px-2 py-1 border border-slate-300 rounded-lg bg-white text-[10px]" />
       </div>
       <div id="objectListBody" class="flex-1 overflow-y-auto p-2 space-y-1"></div>
       <div class="p-2 border-t border-slate-200 bg-slate-50 space-y-1.5 shrink-0">
@@ -557,6 +569,155 @@
         <button id="roomLockCancelBtn" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold">メインへ戻る</button>
         <button id="roomLockSubmitBtn" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold">入室する</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Google図形描画（SVG）インポート＆スポイト仕分けモーダル -->
+  <div id="svgImportModal" class="hidden fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-50 flex items-center justify-center p-2 sm:p-4">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden text-xs">
+      <div class="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
+        <div>
+          <div class="font-bold text-sm text-slate-800">📥 Google図形描画（SVG）取り込み＆色仕分け</div>
+          <div class="text-[10px] text-slate-500">左のプレビューをクリック（スポイト）して色を取り、鉄道・道路・境界線などの仕分けルールを追加してください</div>
+        </div>
+        <button id="closeSvgImportBtn" type="button" class="w-7 h-7 rounded-lg hover:bg-slate-200 text-slate-500 font-bold">✕</button>
+      </div>
+
+      <div class="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
+        <!-- 左：プレビュー（スポイト対応） -->
+        <div class="md:w-1/2 flex flex-col border-b md:border-b-0 md:border-r border-slate-200 bg-slate-100 min-h-[220px]">
+          <div class="px-3 py-1.5 bg-white border-b border-slate-200 flex items-center justify-between text-[10px] text-slate-600">
+            <span class="font-bold text-indigo-700">🎯 プレビュー（線や図形をクリックでスポイト取得）</span>
+            <span id="svgMatchSummary" class="font-semibold text-slate-500"></span>
+          </div>
+          <div class="flex-1 p-2 overflow-hidden flex items-center justify-center">
+            <svg id="svgImportPreview" class="w-full h-full max-h-[48vh] md:max-h-full bg-[#faf9f5] rounded-xl border border-slate-300 shadow-inner"></svg>
+          </div>
+          <div class="p-2 bg-white border-t border-slate-200">
+            <div class="text-[10px] font-bold text-slate-500 mb-1">検出された色（タップでもスポイト選択可）</div>
+            <div id="svgDetectedColors" class="flex flex-wrap gap-1 max-h-20 overflow-y-auto"></div>
+          </div>
+        </div>
+
+        <!-- 右：仕分けルール作成＆一覧 -->
+        <div class="md:w-1/2 flex flex-col min-h-0 overflow-y-auto p-3 space-y-3 bg-slate-50/50">
+          <div class="p-2.5 rounded-xl bg-white border border-indigo-200 space-y-2 shadow-xs">
+            <div class="font-bold text-indigo-900 text-[11px]">＋ 仕分けルールを追加</div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <span class="text-[10px] text-slate-500">対象の色（スポイト／コード）</span>
+                <div class="flex items-center gap-1 mt-0.5">
+                  <input id="svgRuleColor" type="color" value="#dc2626" class="w-8 h-7 rounded border border-slate-300 p-0.5 bg-white cursor-pointer shrink-0" />
+                  <input id="svgRuleColorHex" type="text" value="#DC2626" maxlength="7" class="w-full px-1.5 py-1 border border-slate-300 rounded-lg font-mono text-[11px] uppercase bg-white" />
+                </div>
+              </div>
+              <div>
+                <span class="text-[10px] text-slate-500">対象の形・色の一致範囲</span>
+                <div class="grid grid-cols-2 gap-1 mt-0.5">
+                  <select id="svgRuleTargetKind" class="px-1.5 py-1 border border-slate-300 rounded-lg bg-white text-[10px]">
+                    <option value="any">すべて</option>
+                    <option value="line" selected>線のみ</option>
+                    <option value="polygon">塗りのみ</option>
+                    <option value="text">文字のみ</option>
+                  </select>
+                  <select id="svgRuleTolerance" class="px-1.5 py-1 border border-slate-300 rounded-lg bg-white text-[10px]">
+                    <option value="0">完全一致</option>
+                    <option value="12" selected>近い色も</option>
+                    <option value="35">広めに一致</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2">
+              <label class="block">
+                <span class="text-[10px] text-slate-500">分類先の種別</span>
+                <select id="svgRuleDestType" class="w-full mt-0.5 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px] font-semibold">
+                  <option value="rail">鉄道</option>
+                  <option value="road">道路</option>
+                  <option value="river">河川</option>
+                  <option value="boundary">境界線</option>
+                  <option value="terrain">地形</option>
+                  <option value="shape">図形</option>
+                  <option value="station">駅</option>
+                  <option value="text">文字・地名</option>
+                  <option value="skip">取り込まない（除外）</option>
+                </select>
+              </label>
+              <label class="block">
+                <span class="text-[10px] text-slate-500">会社・分類フォルダ名（任意）</span>
+                <input id="svgRuleCategory" type="text" placeholder="例: 〇〇電鉄 / 高速道路" class="w-full mt-0.5 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]" />
+              </label>
+            </div>
+
+            <div id="svgRuleRailSub">
+              <span class="text-[10px] text-slate-500">線路の表示スタイル</span>
+              <select id="svgRuleRailStyle" class="w-full mt-0.5 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]"></select>
+            </div>
+            <div id="svgRuleRoadSub" class="hidden">
+              <span class="text-[10px] text-slate-500">道路の種類</span>
+              <select id="svgRuleRoadType" class="w-full mt-0.5 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]"></select>
+            </div>
+            <div id="svgRuleTerSub" class="hidden">
+              <span class="text-[10px] text-slate-500">地形の種類</span>
+              <select id="svgRuleTerrainType" class="w-full mt-0.5 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]"></select>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 pt-1">
+              <label class="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-slate-700">
+                <input id="svgRuleKeepColor" type="checkbox" checked class="accent-indigo-600" />
+                <span>元の色・太さをそのまま維持する</span>
+              </label>
+              <button id="svgAddRuleBtn" type="button" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] shrink-0">＋ ルール追加</button>
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="font-bold text-slate-600 text-[11px]">登録済み仕分けルール（カーソルを乗せると左で強調表示）</div>
+            <div id="svgRulesList" class="space-y-1.5 max-h-40 overflow-y-auto"></div>
+          </div>
+
+          <div class="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
+            <div>
+              <div class="flex justify-between text-[11px]">
+                <span class="font-semibold text-slate-700">取り込み全体の大きさ（倍率）</span>
+                <span id="svgImportScaleVal" class="font-mono font-bold text-indigo-700">100%</span>
+              </div>
+              <input id="svgImportScale" type="range" min="10" max="300" step="5" value="100" class="w-full mt-1 accent-indigo-600" />
+            </div>
+            <label class="flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-700">
+              <input id="svgImportUnmatched" type="checkbox" checked class="accent-indigo-600" />
+              <span>ルールに当てはまらない要素も取り込む（後から手動で振り分け）</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="px-4 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+        <button type="button" onclick="document.getElementById('svgImportModal').classList.add('hidden')" class="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 font-semibold">キャンセル</button>
+        <button id="svgExecuteImportBtn" type="button" class="px-5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow">OK（地図に取り込む）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- バックアップ管理・復元モーダル（荒らし対策） -->
+  <div id="backupModal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-3">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[85vh] flex flex-col overflow-hidden text-xs">
+      <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-amber-50">
+        <div>
+          <div class="font-bold text-sm text-amber-900">🛡 バックアップ管理・復元</div>
+          <div class="text-[10px] text-amber-800">対象エリア：<span id="backupAreaName" class="font-bold"></span>（自動保存は1日1回・直近5日分を保持）</div>
+        </div>
+        <button id="closeBackupModalBtn" type="button" class="w-7 h-7 rounded-lg hover:bg-amber-100 text-slate-600 font-bold">✕</button>
+      </div>
+      <div class="p-3 border-b border-slate-200 bg-slate-50 space-y-1.5">
+        <div class="text-[11px] font-bold text-slate-700">現在の状態を今すぐ手動バックアップ</div>
+        <div class="flex gap-1.5">
+          <input id="manualBackupMemoInput" type="text" placeholder="メモ（例: 都心部完成時点）" class="flex-1 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-xs" />
+          <button id="createManualBackupBtn" type="button" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold shrink-0">今を保存</button>
+        </div>
+      </div>
+      <div id="backupListBody" class="flex-1 overflow-y-auto p-3 space-y-2"></div>
     </div>
   </div>
 
