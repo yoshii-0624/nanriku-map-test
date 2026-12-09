@@ -1,7 +1,7 @@
 import { SYMBOLS, TERRAIN_TYPES, getFontFamily } from "./symbols.js";
 import {
   MAPPLE_BG, svgNS, state, runtime, dom,
-  createSvg, showToast, isItemSelected, isLodVisible, isPolygonType,
+  createSvg, showToast, isItemSelected, isLodVisible, isPolygonType, toArraySafe,
   normalizeLayerOrder, getStationBadges, getEffectiveTextBoxWidth
 } from "./state.js";
 import { buildPathD, getEffectiveHandles, findNearestOnItem } from "./geometry.js";
@@ -31,8 +31,24 @@ export function applyLayerOrder() {
   });
 }
 
+function buildTerrainPathD(it) {
+  const pts = toArraySafe(it.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
+  const rawRings = toArraySafe(it.rings)
+    .map(r => toArraySafe(r).filter(p => p && isFinite(p.x) && isFinite(p.y)))
+    .filter(r => r.length >= 3);
+  let ringsToDraw;
+  if (rawRings.length >= 2) {
+    ringsToDraw = pts.length >= 3 ? [pts, ...rawRings.slice(1)] : rawRings;
+  } else if (pts.length >= 3) {
+    ringsToDraw = [pts];
+  } else {
+    ringsToDraw = rawRings;
+  }
+  return ringsToDraw.map(r => buildPathD(r, !!it.curved, true)).filter(Boolean).join(' ');
+}
+
 function appendTextPath(defs, parent, it, d, dyOffset, color, visStyle, lod) {
-  if (!it.showLabel || !it.name) return;
+  if (!it.showLabel || !it.name || !d) return;
   const pid = `tp_${it.id}`;
   defs.appendChild(createSvg('path', { id: pid, d, 'data-shape-id': it.id }));
   const tx = createSvg('text', {
@@ -52,19 +68,21 @@ export function renderAll() {
 
 function fastUpdateSingleItem(it) {
   if (!it || typeof it !== 'object') return;
-  if (Array.isArray(it.points)) {
-    const isPoly = isPolygonType(it.type), newD = buildPathD(it.points, !!it.curved, isPoly);
-    document.querySelectorAll(`[data-shape-id="${it.id}"]`).forEach(el => el.setAttribute('d', newD));
-    if (isPoly && it.name && it.points.length >= 3) {
+  const pts = toArraySafe(it.points);
+  if (pts.length >= 2) {
+    const isPoly = isPolygonType(it.type);
+    const newD = it.type === 'terrain' ? buildTerrainPathD(it) : buildPathD(pts, !!it.curved, isPoly);
+    if (newD) document.querySelectorAll(`[data-shape-id="${it.id}"]`).forEach(el => el.setAttribute('d', newD));
+    if (isPoly && it.name && pts.length >= 3) {
       const lbl = document.querySelector(`[data-terrain-label="${it.id}"]`);
       if (lbl) {
-        const cx = it.points.reduce((s, p) => s + p.x, 0) / it.points.length;
-        const cy = it.points.reduce((s, p) => s + p.y, 0) / it.points.length;
+        const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+        const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
         lbl.setAttribute('x', cx); lbl.setAttribute('y', cy);
       }
     }
     if (runtime.draggingVertex && runtime.draggingVertex.id === it.id) {
-      const idx = runtime.draggingVertex.index, p = it.points[idx];
+      const idx = runtime.draggingVertex.index, p = pts[idx];
       if (p) document.querySelectorAll(`[data-v-circle="${idx}"]`).forEach(c => { c.setAttribute('cx', p.x); c.setAttribute('cy', p.y); });
       updateSnapCircleFast();
     } else if (runtime.draggingHandle && runtime.draggingHandle.id === it.id) {
@@ -78,9 +96,9 @@ function fastUpdateSingleItem(it) {
 }
 
 function updateSelectedVertexHandlesFast(it, idx) {
-  const p = it.points[idx]; if (!p) return;
+  const pts = toArraySafe(it.points), p = pts[idx]; if (!p) return;
   const isPoly = isPolygonType(it.type), z = state.zoom, sz = 10 / z;
-  const { hIn, hOut } = getEffectiveHandles(it.points, idx, isPoly);
+  const { hIn, hOut } = getEffectiveHandles(pts, idx, isPoly);
   [['hIn', hIn], ['hOut', hOut]].forEach(([kind, h]) => {
     const hx = p.x + h.x, hy = p.y + h.y;
     const line = document.querySelector(`[data-bh-line="${kind}"]`);
@@ -133,7 +151,8 @@ export function renderRoads() {
   g.innerHTML = ''; g.style.display = state.layers.road ? '' : 'none';
   const defs = createSvg('defs'), gB = createSvg('g'), gF = createSvg('g'), gL = createSvg('g'), gH = createSvg('g');
   Object.values(state.items).filter(it => it.type === 'road').sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0)).forEach(it => {
-    const d = buildPathD(it.points, it.curved), isSel = isItemSelected(it.id), lod = it.lod || 'wide';
+    const d = buildPathD(it.points, it.curved); if (!d) return;
+    const isSel = isItemSelected(it.id), lod = it.lod || 'wide';
     const w = Math.max(0.1, Number(it.width ?? 6)), visStyle = isLodVisible(lod) ? '' : 'display:none;';
     const borderAdd = w < 1 ? Math.max(0.2, w * 0.8) : (w < 2.5 ? 1.2 : 2.6);
     const selCol = (state.vertexMode === 'shift' || state.multiMoveUnlocked) ? '#0284c7' : '#4f46e5';
@@ -152,7 +171,8 @@ export function renderRails() {
   g.innerHTML = ''; g.style.display = state.layers.rail ? '' : 'none';
   const defs = createSvg('defs'), gHalo = createSvg('g'), gMain = createSvg('g'), gL = createSvg('g'), gHit = createSvg('g');
   Object.values(state.items).filter(it => it.type === 'rail').sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0)).forEach(it => {
-    const d = buildPathD(it.points, it.curved), w = Math.max(0.1, Number(it.width ?? 5)), isSel = isItemSelected(it.id), lod = it.lod || 'wide';
+    const d = buildPathD(it.points, it.curved); if (!d) return;
+    const w = Math.max(0.1, Number(it.width ?? 5)), isSel = isItemSelected(it.id), lod = it.lod || 'wide';
     const visStyle = isLodVisible(lod) ? '' : 'display:none;', col = it.color || '#1e293b';
     const selCol = (state.vertexMode === 'shift' || state.multiMoveUnlocked) ? '#0284c7' : '#6366f1';
 
@@ -190,15 +210,16 @@ export function renderLayer(type) {
 
     if (type === 'terrain') {
       const tDef = TERRAIN_TYPES[it.terrainType] || TERRAIN_TYPES.plain, isDist = !!tDef.isDistrict;
-      const d = (it.rings || [it.points]).map(r => buildPathD(r, !!it.curved, true)).join(' ');
+      const d = buildTerrainPathD(it); if (!d) return;
+      const pts = toArraySafe(it.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
       const tg = createSvg('g', { 'data-lod': lod, style: visStyle });
       tg.appendChild(createSvg('path', {
         d, fill: tDef.color, 'fill-rule':'evenodd', 'data-shape-id': it.id, stroke: isSel ? selCol : tDef.stroke,
         'stroke-width': isSel ? 3 : (isDist ? 1.6 : 1.2), 'stroke-dasharray': isDist ? '5 3' : '', opacity: isDist ? 0.35 : 0.85,
         'data-id': it.id, class: 'selectable-item', 'pointer-events': 'all'
       }));
-      if (it.name && it.points?.length >= 3) {
-        const cx = it.points.reduce((s, p) => s + p.x, 0) / it.points.length, cy = it.points.reduce((s, p) => s + p.y, 0) / it.points.length;
+      if (it.name && pts.length >= 3) {
+        const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length, cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
         const tx = createSvg('text', { 'data-terrain-label': it.id, x: cx, y: cy, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': 13, 'font-weight': 700, fill: '#475569', class:'map-halo-sm', 'pointer-events':'none' });
         tx.textContent = it.name; tg.appendChild(tx);
       }
@@ -226,7 +247,8 @@ export function renderLayer(type) {
       }
       g.appendChild(ig);
     } else if (type === 'shape') {
-      const d = buildPathD(it.points, !!it.curved, true);
+      const pts = toArraySafe(it.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
+      const d = buildPathD(pts, !!it.curved, true); if (!d) return;
       const sw = Number(it.strokeWidth ?? 2);
       const sg = createSvg('g', { 'data-lod': lod, style: visStyle });
       sg.appendChild(createSvg('path', {
@@ -239,9 +261,9 @@ export function renderLayer(type) {
         'stroke-linejoin': 'round',
         'data-id': it.id, class: 'selectable-item', style: 'cursor:pointer'
       }));
-      if (it.showLabel && it.name && it.points?.length >= 3) {
-        const cx = it.points.reduce((s, p) => s + p.x, 0) / it.points.length;
-        const cy = it.points.reduce((s, p) => s + p.y, 0) / it.points.length;
+      if (it.showLabel && it.name && pts.length >= 3) {
+        const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+        const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
         const tx = createSvg('text', {
           'data-terrain-label': it.id, x: cx, y: cy, 'text-anchor':'middle', 'dominant-baseline':'central',
           'font-size': it.labelSize || 12, 'font-weight': 700, fill: '#1e293b', class:'map-halo-sm', 'pointer-events':'none'
@@ -250,13 +272,15 @@ export function renderLayer(type) {
       }
       g.appendChild(sg);
     } else if (type === 'river') {
-      const d = buildPathD(it.points, it.curved), rg = createSvg('g', { 'data-lod': lod, style: visStyle });
+      const d = buildPathD(it.points, it.curved); if (!d) return;
+      const rg = createSvg('g', { 'data-lod': lod, style: visStyle });
       rg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: isSel ? selCol : (it.color||'#7cc7ed'), 'stroke-width': (it.width||6) + (isSel ? 3 : 0), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
       appendTextPath(defs, rg, it, d, -((it.width||6)*0.5 + 4), '#0369a1', visStyle, lod);
       rg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke:'transparent', 'stroke-width': Math.max(24, (it.width||6) + 16), 'data-id': it.id, class: 'selectable-item', 'pointer-events': 'all' }));
       g.appendChild(rg);
     } else if (type === 'boundary') {
-      const d = buildPathD(it.points, it.curved), w = it.width || 2.5, bg = createSvg('g', { 'data-lod': lod, style: visStyle });
+      const d = buildPathD(it.points, it.curved); if (!d) return;
+      const w = it.width || 2.5, bg = createSvg('g', { 'data-lod': lod, style: visStyle });
       if (isSel) bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: selCol, 'stroke-width': w + 5, opacity: 0.4 }));
       bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: it.color||'#94a3b8', 'stroke-width': w, 'stroke-dasharray': it.dash || '' }));
       if (it.doubleLine) bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke:'#ffffff', 'stroke-width': Math.max(1, w * 0.4) }));
@@ -391,9 +415,10 @@ export function renderDraftLayer() {
   }
 
   const sel = state.items[state.selectedId];
-  if (state.tool === 'select' && state.selectedIds.length === 1 && sel && Array.isArray(sel.points) && sel.points.length >= 2) {
+  const selPts = sel ? toArraySafe(sel.points) : [];
+  if (state.tool === 'select' && state.selectedIds.length === 1 && sel && selPts.length >= 2) {
     if (state.vertexMode === 'shift') return;
-    const pts = sel.points, isPoly = isPolygonType(sel.type), z = state.zoom;
+    const pts = selPts, isPoly = isPolygonType(sel.type), z = state.zoom;
     if (state.vertexMode === 'add') {
       const np = findNearestOnItem(sel, state.mouseWorld);
       if (np && np.dist < 32 / z) g.appendChild(createSvg('circle', { cx: np.x, cy: np.y, r: 7 / z, fill: 'rgba(16,185,129,0.35)', stroke: '#059669', 'stroke-width': 2 / z, 'pointer-events': 'none' }));
@@ -434,7 +459,8 @@ function getContentBounds() {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   const addPt = (x, y, pad = 60) => { minX = Math.min(minX, x - pad); minY = Math.min(minY, y - pad); maxX = Math.max(maxX, x + pad); maxY = Math.max(maxY, y + pad); };
   Object.values(state.items).forEach(it => {
-    if (Array.isArray(it.points)) it.points.forEach(p => addPt(p.x, p.y, 70));
+    const pts = toArraySafe(it.points);
+    if (pts.length) pts.forEach(p => { if (p && isFinite(p.x) && isFinite(p.y)) addPt(p.x, p.y, 70); });
     else if (it.type === 'image') {
       const sc = (it.scale ?? 100) / 100, hw = ((it.w || 400) * sc) / 2, hh = ((it.h || 300) * sc) / 2;
       addPt((it.x || 0) - hw, (it.y || 0) - hh, 20); addPt((it.x || 0) + hw, (it.y || 0) + hh, 20);
