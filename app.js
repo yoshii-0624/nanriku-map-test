@@ -247,9 +247,11 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
     const isSingleLine = state.selectedIds.length === 1 && sel && selPts.length >= 2;
 
     if (!additive && state.selectedIds.length === 1 && sel && sel.type === 'text') {
-      const local = worldToTextLocal(sel, world), halfW = getEffectiveTextBoxWidth(sel) / 2, hThresh = 24 / state.zoom;
-      if (Math.hypot(local.x - (-halfW), local.y) < hThresh) { runtime.draggingTextResize = { id: sel.id, side: 'left', snapshot: JSON.stringify(state.items) }; return; }
-      if (Math.hypot(local.x - halfW, local.y) < hThresh) { runtime.draggingTextResize = { id: sel.id, side: 'right', snapshot: JSON.stringify(state.items) }; return; }
+      const local = worldToTextLocal(sel, world), halfL = getEffectiveTextBoxWidth(sel) / 2, hThresh = 24 / state.zoom;
+      const d1 = sel.vertical ? Math.hypot(local.x, local.y - (-halfL)) : Math.hypot(local.x - (-halfL), local.y);
+      const d2 = sel.vertical ? Math.hypot(local.x, local.y - halfL) : Math.hypot(local.x - halfL, local.y);
+      if (d1 < hThresh) { runtime.draggingTextResize = { id: sel.id, side: 'left', snapshot: JSON.stringify(state.items) }; return; }
+      if (d2 < hThresh) { runtime.draggingTextResize = { id: sel.id, side: 'right', snapshot: JSON.stringify(state.items) }; return; }
     }
 
     if (!additive && isSingleLine && state.vertexMode === 'shift') {
@@ -364,7 +366,9 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
   if (runtime.draggingTextResize) {
     const it = state.items[runtime.draggingTextResize.id];
     if (it) {
-      const local = worldToTextLocal(it, world), nextW = Math.max(24, Math.min(2000, Math.round(Math.abs(local.x) * 2)));
+      const local = worldToTextLocal(it, world);
+      const axis = it.vertical ? Math.abs(local.y) : Math.abs(local.x);
+      const nextW = Math.max(24, Math.min(2000, Math.round(axis * 2)));
       it.boxWidth = nextW;
       const bwNum = document.getElementById('s_boxWidth_num'), bwRng = document.getElementById('s_boxWidth');
       if (bwNum) bwNum.value = nextW; if (bwRng) bwRng.value = Math.min(800, nextW);
