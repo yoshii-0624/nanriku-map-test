@@ -1436,7 +1436,6 @@ function renderSelectedEditorHTML(it) {
     ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
 
-  return `
     const cats = getAllCategories();
   return `
     <div class="flex items-center justify-between pb-1.5 border-b border-slate-200">
