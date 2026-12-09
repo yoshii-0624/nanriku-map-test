@@ -1,4 +1,4 @@
-import { state, runtime, hooks, uid, round1, showToast } from "./state.js";
+import { state, runtime, hooks, uid, round1, showToast, isPolygonType } from "./state.js";
 
 export function getAutoHandles(pts, i, closed = false) {
   const n = pts.length;
@@ -38,6 +38,53 @@ export function buildPathD(pts, curved = true, closed = false) {
   return closed ? d + ' Z' : d;
 }
 
+export function createShapePoints(shapeType, cx, cy, w = 100, h = 70) {
+  const hw = w / 2, hh = h / 2;
+  const pt = (x, y) => ({ x: round1(cx + x), y: round1(cy + y) });
+  if (shapeType === 'circle') {
+    const pts = [];
+    for (let i = 0; i < 8; i++) {
+      const a = (Math.PI * 2 * i) / 8;
+      pts.push(pt(Math.cos(a) * hw, Math.sin(a) * hh));
+    }
+    return { points: pts, curved: true };
+  }
+  if (shapeType === 'triangle') {
+    return { points: [pt(0, -hh), pt(hw, hh), pt(-hw, hh)], curved: false };
+  }
+  if (shapeType === 'diamond') {
+    return { points: [pt(0, -hh), pt(hw, 0), pt(0, hh), pt(-hw, 0)], curved: false };
+  }
+  if (shapeType === 'hexagon') {
+    const pts = [];
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI * 2 * i) / 6 - Math.PI / 2;
+      pts.push(pt(Math.cos(a) * hw, Math.sin(a) * hh));
+    }
+    return { points: pts, curved: false };
+  }
+  if (shapeType === 'star') {
+    const pts = [];
+    for (let i = 0; i < 10; i++) {
+      const a = (Math.PI * 2 * i) / 10 - Math.PI / 2;
+      const r = i % 2 === 0 ? 1 : 0.42;
+      pts.push(pt(Math.cos(a) * hw * r, Math.sin(a) * hh * r));
+    }
+    return { points: pts, curved: false };
+  }
+  if (shapeType === 'arrow') {
+    return {
+      points: [
+        pt(-hw, -hh * 0.35), pt(hw * 0.15, -hh * 0.35), pt(hw * 0.15, -hh),
+        pt(hw, 0), pt(hw * 0.15, hh), pt(hw * 0.15, hh * 0.35), pt(-hw, hh * 0.35)
+      ],
+      curved: false
+    };
+  }
+  // rect
+  return { points: [pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)], curved: false };
+}
+
 export function sampleCurveWithSegs(pts, curved, closed = false, steps = 8) {
   const out = [];
   if (!pts || pts.length < 2) return out;
@@ -68,7 +115,7 @@ export function nearestPointOnSegment(p, a, b) {
 }
 
 export function findNearestOnItem(item, worldPt) {
-  const isPoly = item.type === 'terrain';
+  const isPoly = isPolygonType(item.type);
   const segs = sampleCurveWithSegs(item.points, !!item.curved, isPoly, 8);
   let best = null;
   for (const s of segs) {
