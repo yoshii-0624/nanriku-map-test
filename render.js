@@ -2,7 +2,7 @@ import { SYMBOLS, TERRAIN_TYPES, getFontFamily } from "./symbols.js";
 import {
   MAPPLE_BG, svgNS, state, runtime, dom,
   createSvg, showToast, isItemSelected, isLodVisible, isPolygonType, toArraySafe,
-  normalizeLayerOrder, getStationBadges, getEffectiveTextBoxWidth
+  normalizeLayerOrder, getStationBadges, getEffectiveTextBoxWidth, isItemHidden
 } from "./state.js";
 import { buildPathD, getEffectiveHandles, findNearestOnItem } from "./geometry.js";
 
@@ -151,6 +151,7 @@ export function renderRoads() {
   g.innerHTML = ''; g.style.display = state.layers.road ? '' : 'none';
   const defs = createSvg('defs'), gB = createSvg('g'), gF = createSvg('g'), gL = createSvg('g'), gH = createSvg('g');
   Object.values(state.items).filter(it => it.type === 'road').sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0)).forEach(it => {
+    if (isItemHidden(it)) return;
     const d = buildPathD(it.points, it.curved); if (!d) return;
     const isSel = isItemSelected(it.id), lod = it.lod || 'wide';
     const w = Math.max(0.1, Number(it.width ?? 6)), visStyle = isLodVisible(lod) ? '' : 'display:none;';
@@ -171,6 +172,7 @@ export function renderRails() {
   g.innerHTML = ''; g.style.display = state.layers.rail ? '' : 'none';
   const defs = createSvg('defs'), gHalo = createSvg('g'), gMain = createSvg('g'), gL = createSvg('g'), gHit = createSvg('g');
   Object.values(state.items).filter(it => it.type === 'rail').sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0)).forEach(it => {
+    if (isItemHidden(it)) return;
     const d = buildPathD(it.points, it.curved); if (!d) return;
     const w = Math.max(0.1, Number(it.width ?? 5)), isSel = isItemSelected(it.id), lod = it.lod || 'wide';
     const visStyle = isLodVisible(lod) ? '' : 'display:none;', col = it.color || '#1e293b';
@@ -205,6 +207,7 @@ export function renderLayer(type) {
   if (defs) g.appendChild(defs);
 
   Object.values(state.items).filter(it => it.type === type).sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0)).forEach(it => {
+    if (isItemHidden(it)) return;
     const isSel = isItemSelected(it.id), lod = it.lod || 'wide', visStyle = isLodVisible(lod) ? '' : 'display:none;';
     const selCol = (state.vertexMode === 'shift' || state.pointMoveUnlocked || state.multiMoveUnlocked) ? '#0284c7' : '#4f46e5';
 
