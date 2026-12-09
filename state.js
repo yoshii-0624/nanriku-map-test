@@ -21,7 +21,6 @@ export const LAYER_LABELS = {
 
 // =========================================================================
 // 【ここ線路の種類変えられる】
-// label（プルダウンの表示名）や color / width / dash などを自由に変更・追加できます
 // =========================================================================
 export const RAIL_STYLES = [
   { id: 'jnr',         label: 'JR・国鉄（白黒模様）',       color: '#1e293b', width: 5,   jnr: true,  doubleLine: false, tramTriple: false, dash: '',                            lod: 'wide'   },
@@ -39,7 +38,6 @@ export const RAIL_STYLES = [
 
 // =========================================================================
 // 【ここ道路の種類変えられる】
-// プルダウンに表示される道路の種類・色・初期幅を自由に変更・追加できます
 // =========================================================================
 export const ROAD_PRESETS = [
   { id: 'expressway', label: '高速道路（緑＋中央破線）', roadType: 'expressway', color: '#2da46e', borderColor: '#166534', width: 7,   lod: 'wide'   },
@@ -49,15 +47,30 @@ export const ROAD_PRESETS = [
   { id: 'alley',      label: '路地・細街路（極細1px）',  roadType: 'alley',      color: '#ffffff', borderColor: '#cbd5e1', width: 1,   lod: 'detail' }
 ];
 
+// =========================================================================
+// 【図形プリセット（Googleスライド準拠）】
+// =========================================================================
 export const SHAPE_TYPES = [
-  { id: 'rect',     label: '□ 四角形' },
-  { id: 'circle',   label: '○ 円・楕円' },
-  { id: 'triangle', label: '△ 三角形' },
-  { id: 'diamond',  label: '◇ ひし形' },
-  { id: 'hexagon',  label: '⬡ 六角形' },
-  { id: 'star',     label: '★ 星' },
-  { id: 'arrow',    label: '➡ 矢印' },
-  { id: 'free',     label: '✎ 自由多角形（タップで描画）' }
+  { id: 'rect',           label: '□ 四角形' },
+  { id: 'round_rect',     label: '▢ 角丸四角形' },
+  { id: 'circle',         label: '○ 円・楕円' },
+  { id: 'semicircle',     label: '◗ 半円' },
+  { id: 'crescent',       label: '🌙 三日月' },
+  { id: 'triangle',       label: '△ 三角形' },
+  { id: 'right_triangle', label: '⊿ 直角三角形' },
+  { id: 'diamond',        label: '◇ ひし形' },
+  { id: 'parallelogram',  label: '▱ 平行四辺形' },
+  { id: 'trapezoid',      label: '⏢ 台形' },
+  { id: 'pentagon',       label: '⬠ 五角形' },
+  { id: 'hexagon',        label: '⬡ 六角形' },
+  { id: 'octagon',        label: '⯄ 八角形' },
+  { id: 'star',           label: '★ 星' },
+  { id: 'cross',          label: '✚ 十字（クロス）' },
+  { id: 'arrow',          label: '➡ 矢印' },
+  { id: 'double_arrow',   label: '⬌ 両矢印' },
+  { id: 'heart',          label: '♥ ハート' },
+  { id: 'callout',        label: '💬 吹き出し' },
+  { id: 'free',           label: '✎ 自由多角形（タップで描画）' }
 ];
 
 const GROUP_BADGE_COLORS = [
@@ -101,6 +114,8 @@ export const state = {
   selectedId: null,
   selectedVertexIdx: null,
   lastGroupMembers: [],
+  undoStack: [],
+  redoStack: [],
   eyedropperCallback: null,
   isExporting: false,
   zoom: 1, panX: 200, panY: 180,
@@ -148,6 +163,12 @@ export const esc = (s = '') => String(s).replace(/[&<>"']/g, m => ({ '&':'&amp;'
 export const round1 = n => Math.round(n * 10) / 10;
 export const isPolygonType = type => type === 'terrain' || type === 'shape';
 
+export function toArraySafe(val) {
+  if (Array.isArray(val)) return val;
+  if (val && typeof val === 'object') return Object.keys(val).sort((a, b) => Number(a) - Number(b)).map(k => val[k]);
+  return [];
+}
+
 export function createSvg(tag, attrs = {}) {
   const el = document.createElementNS(svgNS, tag);
   for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null) el.setAttribute(k, v);
@@ -179,7 +200,11 @@ export function setSelectionIds(ids, preserveVertexMode = false) {
   const valid = [...new Set(ids)].filter(id => !!state.items[id]);
   state.selectedIds = valid;
   state.selectedId = valid.length === 1 ? valid[0] : null;
-  if (!preserveVertexMode) { state.selectedVertexIdx = null; state.vertexMode = 'move'; }
+  if (!preserveVertexMode) {
+    state.selectedVertexIdx = null;
+    const single = state.selectedId ? state.items[state.selectedId] : null;
+    state.vertexMode = (single && single.type === 'shape') ? 'shift' : 'move';
+  }
   state.pointMoveUnlocked = false;
   if (valid.length < 2) state.multiMoveUnlocked = false;
 }
@@ -278,6 +303,20 @@ export function getItemDisplayTitle(it) {
   if (it.type === 'text') return it.text || '（文字）';
   if (it.type === 'terrain') return it.name || (TERRAIN_TYPES[it.terrainType]?.name || '地形');
   return it.name || LAYER_LABELS[it.type] || it.type;
+}
+
+export function getItemCenter(it) {
+  if (!it) return null;
+  const pts = toArraySafe(it.points);
+  if (pts.length > 0) {
+    let sx = 0, sy = 0, cnt = 0;
+    pts.forEach(p => { if (p && isFinite(p.x) && isFinite(p.y)) { sx += p.x; sy += p.y; cnt++; } });
+    if (cnt > 0) return { x: sx / cnt, y: sy / cnt };
+  }
+  if (typeof it.x === 'number' && typeof it.y === 'number' && isFinite(it.x) && isFinite(it.y)) {
+    return { x: it.x, y: it.y };
+  }
+  return null;
 }
 
 export function worldToTextLocal(it, world) {
