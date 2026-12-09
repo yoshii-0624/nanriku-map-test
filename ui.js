@@ -826,10 +826,11 @@ function renderTextControls(prefix, obj, isSelected = false) {
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect(`${prefix}_fontId`, obj.fontId)}</label>
     ${renderColorControl(`${prefix}_color`, '文字色', obj.color || '#1e293b')}
     ${renderRangeNumber(`${prefix}_size`, '文字サイズ', obj.size || 16, 6, 160, 1, 'px', 300)}
-    <div class="flex gap-1.5">
-      <button id="${prefix}_bold" class="flex-1 py-1.5 rounded border font-bold ${obj.bold?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">B 太字</button>
-      <button id="${prefix}_italic" class="flex-1 py-1.5 rounded border italic ${obj.italic?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">I 斜体</button>
-      <button id="${prefix}_halo" class="flex-1 py-1.5 rounded border ${obj.halo!==false?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">ふちON</button>
+    <div class="grid grid-cols-4 gap-1">
+      <button id="${prefix}_bold" class="py-1.5 rounded border font-bold text-[10px] ${obj.bold?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">B 太字</button>
+      <button id="${prefix}_italic" class="py-1.5 rounded border italic text-[10px] ${obj.italic?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">I 斜体</button>
+      <button id="${prefix}_vertical" class="py-1.5 rounded border font-semibold text-[10px] ${obj.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">縦書き</button>
+      <button id="${prefix}_halo" class="py-1.5 rounded border text-[10px] ${obj.halo!==false?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">ふちON</button>
     </div>
     <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-2 ${obj.halo===false?'opacity-50':''}">
       ${renderColorControl(`${prefix}_haloColor`, 'ふちの色', obj.haloColor || '#ffffff')}
@@ -852,8 +853,9 @@ function bindTextControls(prefix, obj, onPatch, onRerender) {
   byId(`${prefix}_fontId`).onchange = e => onPatch({ fontId: e.target.value });
   bindColorControl(`${prefix}_color`, c => onPatch({ color: c }));
   bindRangeNumber(`${prefix}_size`, 6, 160, 1, v => onPatch({ size: v }), 300);
-  byId(`${prefix}_bold`).onclick = () => { onPatch({ bold: !obj.bold }); onRerender(); };
+ 　byId(`${prefix}_bold`).onclick = () => { onPatch({ bold: !obj.bold }); onRerender(); };
   byId(`${prefix}_italic`).onclick = () => { onPatch({ italic: !obj.italic }); onRerender(); };
+  byId(`${prefix}_vertical`).onclick = () => { onPatch({ vertical: !obj.vertical }); onRerender(); };
   byId(`${prefix}_halo`).onclick = () => { onPatch({ halo: obj.halo === false }); onRerender(); };
   bindColorControl(`${prefix}_haloColor`, c => onPatch({ haloColor: c }));
   bindRangeNumber(`${prefix}_haloWidth`, 0, 20, 0.5, v => onPatch({ haloWidth: v }), 40);
@@ -974,6 +976,17 @@ function renderDraftEditorHTML(tool) {
         <label class="block"><span class="text-slate-500">向き (<span id="d_rot_v">${d.rotate||0}</span>°)</span><input id="d_rotate" type="range" min="-180" max="180" value="${d.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
       </div>
       ${!isSign ? `<label class="block"><span class="text-slate-500">文字サイズ (<span id="d_fs_v">${d.fontSize}</span>px)</span><input id="d_fontSize" type="range" min="6" max="48" value="${d.fontSize}" class="w-full mt-1 accent-indigo-600"/></label>` : ''}
+      ${!isSign ? `
+        <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-semibold text-slate-600">文字のふち設定</span>
+            <button type="button" id="d_sym_halo" class="px-2 py-0.5 rounded border text-[10px] font-bold ${d.halo!==false?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-600'}">${d.halo!==false?'ふちON':'ふちOFF'}</button>
+          </div>
+          <div class="${d.halo===false?'opacity-50':''} space-y-2">
+            ${renderColorControl('d_sym_haloColor', 'ふちの色', d.haloColor || '#ffffff')}
+            ${renderRangeNumber('d_sym_haloWidth', 'ふちの太さ', d.haloWidth ?? 3, 0, 20, 0.5, 'px', 40)}
+          </div>
+        </div>` : ''}
       ${renderLodSelect('d_lod', d.lod)}`;
   }
 
@@ -992,6 +1005,10 @@ function renderDraftEditorHTML(tool) {
     ${renderRangeNumber('d_fillOpacity', '塗りの不透明度', d.fillOpacity ?? 60, 0, 100, 5, '%', 100)}
     ${renderColorControl('d_color', '枠線の色', d.color || '#2563eb')}
     ${renderRangeNumber('d_strokeWidth', '枠線の太さ', d.strokeWidth ?? 2, 0, 16, 0.1, 'px', 30)}
+    <div class="grid grid-cols-2 gap-1.5">
+      <button type="button" id="d_join_round" class="py-1.5 rounded border font-semibold text-[11px] ${(d.strokeJoin||'round')==='round'?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">丸縁（角丸）</button>
+      <button type="button" id="d_join_miter" class="py-1.5 rounded border font-semibold text-[11px] ${d.strokeJoin==='miter'?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">角張り（直角）</button>
+    </div>
     <select id="d_dash" class="w-full px-2 py-1.5 border rounded-lg bg-white text-[11px]">
       <option value="" ${!d.dash?'selected':''}>実線枠</option><option value="8 5" ${d.dash==='8 5'?'selected':''}>破線枠</option><option value="3 4" ${d.dash==='3 4'?'selected':''}>点線枠</option>
     </select>
@@ -1082,6 +1099,11 @@ function bindDraftEditorEvents(tool) {
     byId('d_size').oninput = e => { d.size = +e.target.value; byId('d_size_v').textContent = Math.round(d.size * 100); };
     byId('d_rotate').oninput = e => { d.rotate = +e.target.value; byId('d_rot_v').textContent = d.rotate; };
     if (byId('d_fontSize')) byId('d_fontSize').oninput = e => { d.fontSize = +e.target.value; byId('d_fs_v').textContent = d.fontSize; };
+    if (byId('d_sym_halo')) {
+      byId('d_sym_halo').onclick = () => { d.halo = d.halo === false; renderRightPanel(); };
+      bindColorControl('d_sym_haloColor', c => d.haloColor = c);
+      bindRangeNumber('d_sym_haloWidth', 0, 20, 0.5, v => d.haloWidth = v, 40);
+    }
   } else if (tool === 'text') bindTextControls('d', d, p => Object.assign(d, p), renderRightPanel);
   else if (tool === 'shape') {
     const curvedShapes = ['circle', 'semicircle', 'crescent', 'heart'];
@@ -1093,6 +1115,8 @@ function bindDraftEditorEvents(tool) {
     bindRangeNumber('d_fillOpacity', 0, 100, 5, v => d.fillOpacity = v, 100);
     bindColorControl('d_color', c => d.color = c);
     bindRangeNumber('d_strokeWidth', 0, 16, 0.1, v => d.strokeWidth = v, 30);
+    byId('d_join_round').onclick = () => { d.strokeJoin = 'round'; renderRightPanel(); };
+    byId('d_join_miter').onclick = () => { d.strokeJoin = 'miter'; renderRightPanel(); };
     byId('d_dash').onchange = e => d.dash = e.target.value;
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   } else if (tool === 'boundary') {
@@ -1162,6 +1186,17 @@ function renderSelectedEditorHTML(it) {
         <label class="block"><span class="text-slate-500">向き (<span id="s_rot_v">${it.rotate||0}</span>°)</span><input id="s_rotate" type="range" min="-180" max="180" value="${it.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
       </div>
       ${!isSign ? `<label class="block"><span class="text-slate-500">文字サイズ (<span id="s_fs_v">${it.fontSize||12}</span>px)</span><input id="s_fontSize" type="range" min="6" max="48" value="${it.fontSize||12}" class="w-full mt-1 accent-indigo-600"/></label>` : ''}
+      ${!isSign ? `
+        <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-semibold text-slate-600">文字のふち設定</span>
+            <button type="button" id="s_sym_halo" class="px-2 py-0.5 rounded border text-[10px] font-bold ${it.halo!==false?'bg-indigo-600 text-white border-indigo-600':'bg-white text-slate-600'}">${it.halo!==false?'ふちON':'ふちOFF'}</button>
+          </div>
+          <div class="${it.halo===false?'opacity-50':''} space-y-2">
+            ${renderColorControl('s_sym_haloColor', 'ふちの色', it.haloColor || '#ffffff')}
+            ${renderRangeNumber('s_sym_haloWidth', 'ふちの太さ', it.haloWidth ?? 3, 0, 20, 0.5, 'px', 40)}
+          </div>
+        </div>` : ''}
       ${renderLodSelect('s_lod', it.lod||'mid')}`;
   } else if (it.type === 'text') body = renderTextControls('s', it, true);
   else if (it.type === 'shape') body = `
@@ -1176,6 +1211,10 @@ function renderSelectedEditorHTML(it) {
     ${renderRangeNumber('s_fillOpacity', '塗りの不透明度', it.fillOpacity ?? 60, 0, 100, 5, '%', 100)}
     ${renderColorControl('s_color', '枠線の色', it.color || '#2563eb')}
     ${renderRangeNumber('s_strokeWidth', '枠線の太さ', it.strokeWidth ?? 2, 0, 16, 0.1, 'px', 30)}
+    <div class="grid grid-cols-2 gap-1.5">
+      <button type="button" id="s_join_round" class="py-1.5 rounded border font-semibold text-[11px] ${(it.strokeJoin||'round')==='round'?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">丸縁（角丸）</button>
+      <button type="button" id="s_join_miter" class="py-1.5 rounded border font-semibold text-[11px] ${it.strokeJoin==='miter'?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">角張り（直角）</button>
+    </div>
     <select id="s_dash" class="w-full px-2 py-1.5 border rounded-lg bg-white text-[11px]">
       <option value="" ${!it.dash?'selected':''}>実線枠</option><option value="8 5" ${it.dash==='8 5'?'selected':''}>破線枠</option><option value="3 4" ${it.dash==='3 4'?'selected':''}>点線枠</option>
     </select>
@@ -1288,6 +1327,11 @@ function bindSelectedEditorEvents(it) {
     byId('s_size').oninput = e => { const v = +e.target.value; byId('s_size_v').textContent = Math.round(v * 100); patch({ size: v }); };
     byId('s_rotate').oninput = e => { const v = +e.target.value; byId('s_rot_v').textContent = v; patch({ rotate: v }); };
     if (byId('s_fontSize')) byId('s_fontSize').oninput = e => { const v = +e.target.value; byId('s_fs_v').textContent = v; patch({ fontSize: v }); };
+    if (byId('s_sym_halo')) {
+      byId('s_sym_halo').onclick = () => { patch({ halo: state.items[it.id].halo === false }); renderRightPanel(); };
+      bindColorControl('s_sym_haloColor', c => patch({ haloColor: c }));
+      bindRangeNumber('s_sym_haloWidth', 0, 20, 0.5, v => patch({ haloWidth: v }), 40);
+    }
   } else if (it.type === 'text') bindTextControls('s', state.items[it.id], patch, renderRightPanel);
   else if (it.type === 'shape') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
@@ -1297,6 +1341,8 @@ function bindSelectedEditorEvents(it) {
     bindRangeNumber('s_fillOpacity', 0, 100, 5, v => patch({ fillOpacity: v }), 100);
     bindColorControl('s_color', c => patch({ color: c }));
     bindRangeNumber('s_strokeWidth', 0, 16, 0.1, v => patch({ strokeWidth: v }), 30);
+    byId('s_join_round').onclick = () => { patch({ strokeJoin: 'round' }); renderRightPanel(); };
+    byId('s_join_miter').onclick = () => { patch({ strokeJoin: 'miter' }); renderRightPanel(); };
     byId('s_dash').onchange = e => patch({ dash: e.target.value });
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
   } else if (it.type === 'image') {
