@@ -1,6 +1,5 @@
 import { SYMBOL_CATS, SYMBOLS, TERRAIN_TYPES, FONT_OPTIONS } from "./symbols.js";
 import {
-  import {
   LAYER_LABELS, RAIL_STYLES, ROAD_PRESETS, SHAPE_TYPES, state, runtime, dom, hooks,
   uid, esc, round1, showToast, isItemSelected, setSelectionIds, selectWithGroupAwareness,
   getGroupBadgeMap, canRegroupSelection, toArraySafe,
