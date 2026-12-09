@@ -116,6 +116,7 @@ export const state = {
   lastGroupMembers: [],
   undoStack: [],
   redoStack: [],
+  hiddenCategories: {},
   eyedropperCallback: null,
   isExporting: false,
   zoom: 1, panX: 200, panY: 180,
@@ -322,4 +323,15 @@ export function getItemCenter(it) {
 export function worldToTextLocal(it, world) {
   const rad = -((it.rotate || 0) * Math.PI) / 180, dx = world.x - it.x, dy = world.y - it.y;
   return { x: dx * Math.cos(rad) - dy * Math.sin(rad), y: dx * Math.sin(rad) + dy * Math.cos(rad) };
+}
+
+export function isItemHidden(it) {
+  if (!it) return false;
+  const key = (it.category || '').trim() || '__uncat__';
+  return !!state.hiddenCategories[key];
+}
+
+export function getAllCategories() {
+  return [...new Set(Object.values(state.items).map(it => (it.category || '').trim()).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, 'ja'));
 }
