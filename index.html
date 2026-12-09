@@ -136,6 +136,15 @@
         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
         <span class="text-[8px] font-bold leading-none">パスワード</span>
       </button>
+      <label class="shrink-0 w-11 h-11 rounded-xl border border-sky-300 bg-sky-50 flex flex-col items-center justify-center gap-0.5 text-sky-800 hover:bg-sky-100 cursor-pointer" title="Google図形描画（SVG）を取り込む">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span class="text-[8px] font-bold leading-none">SVG取込</span>
+        <input id="svgImportFileInput" type="file" accept=".svg,image/svg+xml" class="hidden" />
+      </label>
+      <button id="openBackupModalBtn" type="button" class="shrink-0 w-11 h-11 rounded-xl border border-emerald-300 bg-emerald-50 flex flex-col items-center justify-center gap-0.5 text-emerald-800 hover:bg-emerald-100" title="バックアップ管理・復元（5日自動保存）">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span class="text-[7px] font-bold leading-none">バックアップ</span>
+      </button>
     </aside>
 
     <!-- スマホ上下分割／PC左右分割ワークスペース -->
@@ -228,23 +237,7 @@
           ▲ 設定・保存
         </button>
       </main>
-　　　　<!-- オブジェクト一覧＆画像オブジェクト・SVG・バックアップ -->
-          <div class="space-y-1.5">
-            <button id="openObjectListBtn" type="button" class="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold shadow-xs">
-              オブジェクト一覧（分類フォルダ・グループ管理）を開く
-            </button>
-            <label class="block w-full text-center py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-xs">
-              ＋ 画像をオブジェクトとして追加
-              <input id="objImageInput2" type="file" accept="image/*,.svg" multiple class="hidden" />
-            </label>
-            <label class="block w-full text-center py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold cursor-pointer shadow-xs">
-              📥 Google図形描画（SVG）を取り込む
-              <input id="svgImportFileInput" type="file" accept=".svg,image/svg+xml" class="hidden" />
-            </label>
-            <button id="openBackupModalBtn" type="button" class="w-full py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold shadow-xs">
-              🛡 バックアップ管理・復元（5日自動保存）
-            </button>
-          </div>
+
       <!-- 設定パネル（スマホは下／PCは右） -->
       <aside id="rightPanel" class="hidden md:flex w-full md:w-80 h-[22vh] md:h-auto bg-white border-t-2 md:border-t-0 md:border-l border-slate-300 md:border-slate-200 flex-col shrink-0 z-20 shadow-lg md:shadow-sm transition-[height] duration-150">
         <div class="flex items-center border-b border-slate-200 bg-slate-50 shrink-0">
@@ -257,7 +250,16 @@
         <div id="panelProps" class="flex-1 overflow-y-auto p-3 space-y-3 text-xs"></div>
 
         <div id="panelLayers" class="hidden flex-1 overflow-y-auto p-3 space-y-4 text-xs">
-          
+          <!-- オブジェクト一覧＆画像オブジェクト追加 -->
+          <div class="space-y-1.5">
+            <button id="openObjectListBtn" type="button" class="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold shadow-xs">
+              オブジェクト一覧（分類フォルダ・グループ管理）を開く
+            </button>
+            <label class="block w-full text-center py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-xs">
+              ＋ 画像をオブジェクトとして追加
+              <input id="objImageInput2" type="file" accept="image/*,.svg" multiple class="hidden" />
+            </label>
+          </div>
 
           <!-- 画像書き出し -->
           <section class="space-y-2 p-2.5 rounded-xl bg-indigo-50/60 border border-indigo-200">
