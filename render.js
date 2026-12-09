@@ -1,7 +1,7 @@
 import { SYMBOLS, TERRAIN_TYPES, getFontFamily } from "./symbols.js";
 import {
   MAPPLE_BG, svgNS, state, runtime, dom,
-  createSvg, showToast, isItemSelected, isLodVisible,
+  createSvg, showToast, isItemSelected, isLodVisible, isPolygonType,
   normalizeLayerOrder, getStationBadges, getEffectiveTextBoxWidth
 } from "./state.js";
 import { buildPathD, getEffectiveHandles, findNearestOnItem } from "./geometry.js";
@@ -44,15 +44,16 @@ function appendTextPath(defs, parent, it, d, dyOffset, color, visStyle, lod) {
 }
 
 export function renderAll() {
-  renderBaseImages(); renderLayer('terrain'); renderLayer('river'); renderLayer('boundary');
-  renderRoads(); renderRails(); renderLayer('station'); renderLayer('symbol'); renderLayer('text');
+  renderBaseImages(); renderLayer('terrain'); renderLayer('river'); renderLayer('image');
+  renderLayer('shape'); renderLayer('boundary'); renderRoads(); renderRails();
+  renderLayer('station'); renderLayer('symbol'); renderLayer('text');
   renderDraftLayer(); updateLodVisibility();
 }
 
 function fastUpdateSingleItem(it) {
   if (!it || typeof it !== 'object') return;
   if (Array.isArray(it.points)) {
-    const isPoly = it.type === 'terrain', newD = buildPathD(it.points, !!it.curved, isPoly);
+    const isPoly = isPolygonType(it.type), newD = buildPathD(it.points, !!it.curved, isPoly);
     document.querySelectorAll(`[data-shape-id="${it.id}"]`).forEach(el => el.setAttribute('d', newD));
     if (isPoly && it.name && it.points.length >= 3) {
       const lbl = document.querySelector(`[data-terrain-label="${it.id}"]`);
@@ -70,7 +71,7 @@ function fastUpdateSingleItem(it) {
       updateSelectedVertexHandlesFast(it, runtime.draggingHandle.index);
     }
   } else if (typeof it.x === 'number' && typeof it.y === 'number') {
-    const extra = it.type === 'text' ? ` rotate(${it.rotate || 0})` : '';
+    const extra = (it.type === 'text' || it.type === 'image') ? ` rotate(${it.rotate || 0})` : '';
     document.querySelectorAll(`[data-point-id="${it.id}"]`).forEach(el => el.setAttribute('transform', `translate(${it.x}, ${it.y})${extra}`));
     updateSnapCircleFast();
   }
@@ -78,7 +79,7 @@ function fastUpdateSingleItem(it) {
 
 function updateSelectedVertexHandlesFast(it, idx) {
   const p = it.points[idx]; if (!p) return;
-  const isPoly = it.type === 'terrain', z = state.zoom, sz = 10 / z;
+  const isPoly = isPolygonType(it.type), z = state.zoom, sz = 10 / z;
   const { hIn, hOut } = getEffectiveHandles(it.points, idx, isPoly);
   [['hIn', hIn], ['hOut', hOut]].forEach(([kind, h]) => {
     const hx = p.x + h.x, hy = p.y + h.y;
@@ -114,6 +115,7 @@ export function scheduleDragRender(payload) {
 
 export function renderBaseImages() {
   const g = document.getElementById('layer-baseimage');
+  if (!g) return;
   g.innerHTML = ''; g.style.display = state.layers.baseimage ? '' : 'none';
   state.baseImages.forEach(img => {
     if (!img.visible) return;
@@ -127,6 +129,7 @@ export function renderBaseImages() {
 
 export function renderRoads() {
   const g = document.getElementById('layer-road');
+  if (!g) return;
   g.innerHTML = ''; g.style.display = state.layers.road ? '' : 'none';
   const defs = createSvg('defs'), gB = createSvg('g'), gF = createSvg('g'), gL = createSvg('g'), gH = createSvg('g');
   Object.values(state.items).filter(it => it.type === 'road').sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0)).forEach(it => {
@@ -145,6 +148,7 @@ export function renderRoads() {
 
 export function renderRails() {
   const g = document.getElementById('layer-rail');
+  if (!g) return;
   g.innerHTML = ''; g.style.display = state.layers.rail ? '' : 'none';
   const defs = createSvg('defs'), gHalo = createSvg('g'), gMain = createSvg('g'), gL = createSvg('g'), gHit = createSvg('g');
   Object.values(state.items).filter(it => it.type === 'rail').sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0)).forEach(it => {
@@ -175,6 +179,7 @@ export function renderRails() {
 
 export function renderLayer(type) {
   const g = document.getElementById(`layer-${type}`);
+  if (!g) return;
   g.innerHTML = ''; g.style.display = state.layers[type] ? '' : 'none';
   const defs = (type === 'river' || type === 'boundary') ? createSvg('defs') : null;
   if (defs) g.appendChild(defs);
@@ -198,6 +203,52 @@ export function renderLayer(type) {
         tx.textContent = it.name; tg.appendChild(tx);
       }
       g.appendChild(tg);
+    } else if (type === 'image') {
+      const sc = (it.scale ?? 100) / 100;
+      const dw = (it.w || 400) * sc, dh = (it.h || 300) * sc;
+      const ig = createSvg('g', {
+        transform: `translate(${it.x || 0}, ${it.y || 0}) rotate(${it.rotate || 0})`,
+        'data-point-id': it.id, 'data-id': it.id, 'data-lod': lod,
+        class: 'selectable-item', style: `${visStyle}cursor:pointer`
+      });
+      ig.appendChild(createSvg('image', {
+        href: it.dataUrl, x: -dw / 2, y: -dh / 2, width: dw, height: dh,
+        opacity: (it.opacity ?? 100) / 100,
+        style: `filter: saturate(${it.saturate ?? 100}%);`
+      }));
+      if (isSel) {
+        ig.appendChild(createSvg('rect', {
+          x: -dw / 2, y: -dh / 2, width: dw, height: dh,
+          fill: 'rgba(79,70,229,0.06)', stroke: selCol,
+          'stroke-width': 2 / state.zoom, 'stroke-dasharray': `${6 / state.zoom} ${3 / state.zoom}`,
+          'pointer-events': 'none'
+        }));
+      }
+      g.appendChild(ig);
+    } else if (type === 'shape') {
+      const d = buildPathD(it.points, !!it.curved, true);
+      const sw = Number(it.strokeWidth ?? 2);
+      const sg = createSvg('g', { 'data-lod': lod, style: visStyle });
+      sg.appendChild(createSvg('path', {
+        d, 'data-shape-id': it.id,
+        fill: it.fillColor || '#93c5fd',
+        'fill-opacity': (it.fillOpacity ?? 60) / 100,
+        stroke: isSel ? selCol : (it.color || '#2563eb'),
+        'stroke-width': isSel ? Math.max(sw + 1.5, 2.5) : sw,
+        'stroke-dasharray': it.dash || '',
+        'stroke-linejoin': 'round',
+        'data-id': it.id, class: 'selectable-item', style: 'cursor:pointer'
+      }));
+      if (it.showLabel && it.name && it.points?.length >= 3) {
+        const cx = it.points.reduce((s, p) => s + p.x, 0) / it.points.length;
+        const cy = it.points.reduce((s, p) => s + p.y, 0) / it.points.length;
+        const tx = createSvg('text', {
+          'data-terrain-label': it.id, x: cx, y: cy, 'text-anchor':'middle', 'dominant-baseline':'central',
+          'font-size': it.labelSize || 12, 'font-weight': 700, fill: '#1e293b', class:'map-halo-sm', 'pointer-events':'none'
+        });
+        tx.textContent = it.name; sg.appendChild(tx);
+      }
+      g.appendChild(sg);
     } else if (type === 'river') {
       const d = buildPathD(it.points, it.curved), rg = createSvg('g', { 'data-lod': lod, style: visStyle });
       rg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: isSel ? selCol : (it.color||'#7cc7ed'), 'stroke-width': (it.width||6) + (isSel ? 3 : 0), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
@@ -321,11 +372,12 @@ export function renderLayer(type) {
 
 export function renderDraftLayer() {
   const g = document.getElementById('layer-draft');
+  if (!g) return;
   g.setAttribute('pointer-events', 'none');
   g.innerHTML = '';
 
   if (state.drawingPoints.length > 0) {
-    const isPoly = state.tool === 'terrain', curved = state.draft[state.tool]?.curved ?? true, z = state.zoom;
+    const isPoly = isPolygonType(state.tool), curved = state.draft[state.tool]?.curved ?? true, z = state.zoom;
     if (state.drawingPoints.length >= 2) g.appendChild(createSvg('path', { d: buildPathD(state.drawingPoints, curved, isPoly), fill: isPoly ? 'rgba(79,70,229,0.18)' : 'none', stroke: '#4f46e5', 'stroke-width': 3 / z, 'pointer-events': 'none' }));
     if (state.showHoverPreview) {
       const lastPt = state.drawingPoints[state.drawingPoints.length - 1], nextPt = state.snapTarget || state.mouseWorld;
@@ -341,7 +393,7 @@ export function renderDraftLayer() {
   const sel = state.items[state.selectedId];
   if (state.tool === 'select' && state.selectedIds.length === 1 && sel && Array.isArray(sel.points) && sel.points.length >= 2) {
     if (state.vertexMode === 'shift') return;
-    const pts = sel.points, isPoly = sel.type === 'terrain', z = state.zoom;
+    const pts = sel.points, isPoly = isPolygonType(sel.type), z = state.zoom;
     if (state.vertexMode === 'add') {
       const np = findNearestOnItem(sel, state.mouseWorld);
       if (np && np.dist < 32 / z) g.appendChild(createSvg('circle', { cx: np.x, cy: np.y, r: 7 / z, fill: 'rgba(16,185,129,0.35)', stroke: '#059669', 'stroke-width': 2 / z, 'pointer-events': 'none' }));
@@ -383,7 +435,10 @@ function getContentBounds() {
   const addPt = (x, y, pad = 60) => { minX = Math.min(minX, x - pad); minY = Math.min(minY, y - pad); maxX = Math.max(maxX, x + pad); maxY = Math.max(maxY, y + pad); };
   Object.values(state.items).forEach(it => {
     if (Array.isArray(it.points)) it.points.forEach(p => addPt(p.x, p.y, 70));
-    if (typeof it.x === 'number' && typeof it.y === 'number') addPt(it.x, it.y, 90);
+    else if (it.type === 'image') {
+      const sc = (it.scale ?? 100) / 100, hw = ((it.w || 400) * sc) / 2, hh = ((it.h || 300) * sc) / 2;
+      addPt((it.x || 0) - hw, (it.y || 0) - hh, 20); addPt((it.x || 0) + hw, (it.y || 0) + hh, 20);
+    } else if (typeof it.x === 'number' && typeof it.y === 'number') addPt(it.x, it.y, 90);
   });
   if (!isFinite(minX)) return { x: -300, y: -200, w: 800, h: 600 };
   return { x: minX, y: minY, w: Math.max(200, maxX - minX), h: Math.max(200, maxY - minY) };
