@@ -12,10 +12,11 @@ export const CUSTOM_FIREBASE_CONFIG = {
 
 export const MAPPLE_BG = '#faf9f5';
 export const svgNS = 'http://www.w3.org/2000/svg';
-export const DEFAULT_LAYER_ORDER = ['baseimage', 'terrain', 'river', 'boundary', 'road', 'rail', 'station', 'symbol', 'text'];
+export const DEFAULT_LAYER_ORDER = ['baseimage', 'terrain', 'river', 'image', 'shape', 'boundary', 'road', 'rail', 'station', 'symbol', 'text'];
 export const LAYER_LABELS = {
-  baseimage: '下絵画像', terrain: '地形ポリゴン', river: '河川', boundary: '行政界・等高線',
-  road: '道路', rail: '鉄道・路面電車', station: '駅', symbol: '地図記号・標識', text: '文字・地名'
+  baseimage: '下絵画像', terrain: '地形ポリゴン', river: '河川', image: '画像',
+  shape: '図形', boundary: '行政界・等高線', road: '道路', rail: '鉄道・路面電車',
+  station: '駅', symbol: '地図記号・標識', text: '文字・地名'
 };
 
 // =========================================================================
@@ -48,6 +49,28 @@ export const ROAD_PRESETS = [
   { id: 'alley',      label: '路地・細街路（極細1px）',  roadType: 'alley',      color: '#ffffff', borderColor: '#cbd5e1', width: 1,   lod: 'detail' }
 ];
 
+export const SHAPE_TYPES = [
+  { id: 'rect',     label: '□ 四角形' },
+  { id: 'circle',   label: '○ 円・楕円' },
+  { id: 'triangle', label: '△ 三角形' },
+  { id: 'diamond',  label: '◇ ひし形' },
+  { id: 'hexagon',  label: '⬡ 六角形' },
+  { id: 'star',     label: '★ 星' },
+  { id: 'arrow',    label: '➡ 矢印' },
+  { id: 'free',     label: '✎ 自由多角形（タップで描画）' }
+];
+
+const GROUP_BADGE_COLORS = [
+  'bg-emerald-100 text-emerald-800',
+  'bg-sky-100 text-sky-800',
+  'bg-amber-100 text-amber-800',
+  'bg-rose-100 text-rose-800',
+  'bg-violet-100 text-violet-800',
+  'bg-teal-100 text-teal-800',
+  'bg-orange-100 text-orange-800',
+  'bg-pink-100 text-pink-800'
+];
+
 const urlParams = new URLSearchParams(location.search);
 const initialRoomId = (urlParams.get('map') || 'nanriku-main').replace(/[^a-zA-Z0-9_-]/g, '') || 'nanriku-main';
 
@@ -77,11 +100,12 @@ export const state = {
   selectedIds: [],
   selectedId: null,
   selectedVertexIdx: null,
+  lastGroupMembers: [],
   eyedropperCallback: null,
   isExporting: false,
   zoom: 1, panX: 200, panY: 180,
   snapEnabled: true, lodEnabled: true, dragBaseMode: false,
-  layers: { baseimage: true, terrain: true, river: true, boundary: true, road: true, rail: true, station: true, symbol: true, text: true },
+  layers: { baseimage: true, terrain: true, river: true, image: true, shape: true, boundary: true, road: true, rail: true, station: true, symbol: true, text: true },
   layerOrder: [...DEFAULT_LAYER_ORDER],
   items: {}, baseImages: [], selectedBaseId: null,
   drawingPoints: [], mouseWorld: { x: 0, y: 0 }, showHoverPreview: false, snapTarget: null, symbolCat: 'すべて',
@@ -92,6 +116,7 @@ export const state = {
     road: { name: '道路', roadType: 'expressway', color: '#2da46e', borderColor: '#166534', width: 7, curved: true, showLabel: false, labelSize: 10, labelPosPct: 50, lod: 'wide' },
     symbol: { symbolId: 'map_pin', name: '市役所', labelPos: 'right', color: '#ea4335', size: 1.1, fontSize: 12, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, lod: 'mid' },
     text: { text: '地名', size: 18, color: '#334155', bold: true, italic: false, halo: true, haloColor: '#ffffff', haloWidth: 4, spacing: 2, rotate: 0, align: 'center', boxWidth: 0, fontId: 'hiragino_kaku', lod: 'wide' },
+    shape: { shapeType: 'rect', name: '図形', fillColor: '#93c5fd', fillOpacity: 60, color: '#2563eb', strokeWidth: 2, dash: '', sizeW: 100, sizeH: 70, curved: false, lod: 'wide' },
     boundary: { name: '境界線', color: '#94a3b8', width: 2.5, dash: '8 4 2 4', doubleLine: false, curved: true, showLabel: false, labelSize: 10, labelPosPct: 50, lod: 'mid' },
     terrain: { terrainType: 'plain', name: '', curved: true, autoMerge: false, lod: 'wide' },
     river: { name: '河川', color: '#7cc7ed', width: 6, curved: true, showLabel: false, labelSize: 11, labelPosPct: 50, lod: 'wide' }
@@ -100,7 +125,6 @@ export const state = {
 
 try { const s = sessionStorage.getItem('fantasymap_unlocked_rooms'); if (s) state.unlockedRooms = JSON.parse(s); } catch (e) {}
 
-// 一時的な操作状態（保存不要）
 export const runtime = {
   isPanning: false, spacePressed: false, shiftPressed: false,
   panStart: { x: 0, y: 0, panX: 0, panY: 0 },
@@ -110,7 +134,6 @@ export const runtime = {
   mobilePanelExpanded: false
 };
 
-// DOM要素参照
 export const dom = {
   svgEl: document.getElementById('mapSvg'),
   viewportEl: document.getElementById('viewport'),
@@ -118,13 +141,12 @@ export const dom = {
   rightPanelEl: document.getElementById('rightPanel')
 };
 
-// モジュール間連携用フック（app.js起動時に登録）
 export const hooks = {};
 
-// 共通ユーティリティ
 export const uid = (p = 'it') => `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 export const esc = (s = '') => String(s).replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
 export const round1 = n => Math.round(n * 10) / 10;
+export const isPolygonType = type => type === 'terrain' || type === 'shape';
 
 export function createSvg(tag, attrs = {}) {
   const el = document.createElementNS(svgNS, tag);
@@ -171,6 +193,25 @@ export function selectWithGroupAwareness(id, additive = false) {
   } else {
     setSelectionIds(targetIds);
   }
+}
+
+export function getGroupBadgeMap() {
+  const gids = [...new Set(Object.values(state.items).map(it => it.groupId).filter(Boolean))].sort();
+  const map = {};
+  gids.forEach((gid, idx) => {
+    map[gid] = { label: `G${idx + 1}`, cls: GROUP_BADGE_COLORS[idx % GROUP_BADGE_COLORS.length] };
+  });
+  return map;
+}
+
+export function canRegroupSelection() {
+  if (!state.lastGroupMembers || state.lastGroupMembers.length < 2) return false;
+  const alive = state.lastGroupMembers.filter(id => !!state.items[id]);
+  if (alive.length < 2) return false;
+  const alreadySameGroup = alive.every(id => state.items[id].groupId && state.items[id].groupId === state.items[alive[0]].groupId);
+  if (alreadySameGroup) return false;
+  if (!state.selectedIds.length) return true;
+  return state.selectedIds.some(id => alive.includes(id));
 }
 
 export function detectRailStyleId(obj) {
