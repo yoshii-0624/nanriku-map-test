@@ -1,4 +1,4 @@
-import { state, runtime, hooks, uid, round1, showToast, isPolygonType } from "./state.js";
+import { state, runtime, hooks, uid, round1, showToast, isPolygonType, toArraySafe } from "./state.js";
 
 export function getAutoHandles(pts, i, closed = false) {
   const n = pts.length;
@@ -14,11 +14,16 @@ export function getAutoHandles(pts, i, closed = false) {
 
 export function getEffectiveHandles(pts, i, closed = false) {
   const auto = getAutoHandles(pts, i, closed), p = pts[i];
-  return { hIn: p.hIn ? { x: p.hIn.x, y: p.hIn.y } : auto.hIn, hOut: p.hOut ? { x: p.hOut.x, y: p.hOut.y } : auto.hOut };
+  const validH = h => h && isFinite(h.x) && isFinite(h.y);
+  return {
+    hIn: validH(p.hIn) ? { x: p.hIn.x, y: p.hIn.y } : auto.hIn,
+    hOut: validH(p.hOut) ? { x: p.hOut.x, y: p.hOut.y } : auto.hOut
+  };
 }
 
-export function buildPathD(pts, curved = true, closed = false) {
-  if (!pts || pts.length === 0) return '';
+export function buildPathD(rawPts, curved = true, closed = false) {
+  const pts = toArraySafe(rawPts).filter(p => p && isFinite(p.x) && isFinite(p.y));
+  if (pts.length === 0) return '';
   if (!curved || pts.length < 2) {
     const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
     return closed ? d + ' Z' : d;
@@ -41,27 +46,75 @@ export function buildPathD(pts, curved = true, closed = false) {
 export function createShapePoints(shapeType, cx, cy, w = 100, h = 70) {
   const hw = w / 2, hh = h / 2;
   const pt = (x, y) => ({ x: round1(cx + x), y: round1(cy + y) });
-  if (shapeType === 'circle') {
+  const regularPoly = (sides, startAngle = -Math.PI / 2) => {
     const pts = [];
-    for (let i = 0; i < 8; i++) {
-      const a = (Math.PI * 2 * i) / 8;
+    for (let i = 0; i < sides; i++) {
+      const a = (Math.PI * 2 * i) / sides + startAngle;
       pts.push(pt(Math.cos(a) * hw, Math.sin(a) * hh));
+    }
+    return pts;
+  };
+
+  if (shapeType === 'round_rect') {
+    const rx = Math.min(hw * 0.3, hh * 0.3, 18);
+    return {
+      points: [
+        pt(-hw + rx, -hh), pt(hw - rx, -hh), pt(hw, -hh + rx), pt(hw, hh - rx),
+        pt(hw - rx, hh), pt(-hw + rx, hh), pt(-hw, hh - rx), pt(-hw, -hh + rx)
+      ],
+      curved: false
+    };
+  }
+  if (shapeType === 'circle') {
+    return { points: regularPoly(8, 0), curved: true };
+  }
+  if (shapeType === 'semicircle') {
+    const pts = [];
+    for (let i = 0; i <= 6; i++) {
+      const a = Math.PI + (Math.PI * i) / 6;
+      pts.push(pt(Math.cos(a) * hw, Math.sin(a) * hh + hh * 0.35));
+    }
+    return { points: pts, curved: true };
+  }
+  if (shapeType === 'crescent') {
+    const pts = [];
+    // 外側の弧（右回り）
+    for (let i = 0; i <= 6; i++) {
+      const a = -Math.PI * 0.78 + (Math.PI * 1.56 * i) / 6;
+      pts.push(pt(Math.cos(a) * hw, Math.sin(a) * hh));
+    }
+    // 内側のえぐれ（左回り）
+    for (let i = 5; i >= 1; i--) {
+      const a = -Math.PI * 0.62 + (Math.PI * 1.24 * i) / 6;
+      pts.push(pt(Math.cos(a) * hw * 0.72 - hw * 0.35, Math.sin(a) * hh * 0.78));
     }
     return { points: pts, curved: true };
   }
   if (shapeType === 'triangle') {
     return { points: [pt(0, -hh), pt(hw, hh), pt(-hw, hh)], curved: false };
   }
+  if (shapeType === 'right_triangle') {
+    return { points: [pt(-hw, -hh), pt(hw, hh), pt(-hw, hh)], curved: false };
+  }
   if (shapeType === 'diamond') {
     return { points: [pt(0, -hh), pt(hw, 0), pt(0, hh), pt(-hw, 0)], curved: false };
   }
+  if (shapeType === 'parallelogram') {
+    const sk = hw * 0.35;
+    return { points: [pt(-hw + sk, -hh), pt(hw, -hh), pt(hw - sk, hh), pt(-hw, hh)], curved: false };
+  }
+  if (shapeType === 'trapezoid') {
+    const inset = hw * 0.35;
+    return { points: [pt(-hw + inset, -hh), pt(hw - inset, -hh), pt(hw, hh), pt(-hw, hh)], curved: false };
+  }
+  if (shapeType === 'pentagon') {
+    return { points: regularPoly(5), curved: false };
+  }
   if (shapeType === 'hexagon') {
-    const pts = [];
-    for (let i = 0; i < 6; i++) {
-      const a = (Math.PI * 2 * i) / 6 - Math.PI / 2;
-      pts.push(pt(Math.cos(a) * hw, Math.sin(a) * hh));
-    }
-    return { points: pts, curved: false };
+    return { points: regularPoly(6), curved: false };
+  }
+  if (shapeType === 'octagon') {
+    return { points: regularPoly(8, Math.PI / 8), curved: false };
   }
   if (shapeType === 'star') {
     const pts = [];
@@ -72,6 +125,17 @@ export function createShapePoints(shapeType, cx, cy, w = 100, h = 70) {
     }
     return { points: pts, curved: false };
   }
+  if (shapeType === 'cross') {
+    const t = 0.32;
+    return {
+      points: [
+        pt(-hw * t, -hh), pt(hw * t, -hh), pt(hw * t, -hh * t), pt(hw, -hh * t),
+        pt(hw, hh * t), pt(hw * t, hh * t), pt(hw * t, hh), pt(-hw * t, hh),
+        pt(-hw * t, hh * t), pt(-hw, hh * t), pt(-hw, -hh * t), pt(-hw * t, -hh * t)
+      ],
+      curved: false
+    };
+  }
   if (shapeType === 'arrow') {
     return {
       points: [
@@ -81,13 +145,44 @@ export function createShapePoints(shapeType, cx, cy, w = 100, h = 70) {
       curved: false
     };
   }
+  if (shapeType === 'double_arrow') {
+    return {
+      points: [
+        pt(-hw, 0), pt(-hw * 0.45, -hh), pt(-hw * 0.45, -hh * 0.35),
+        pt(hw * 0.45, -hh * 0.35), pt(hw * 0.45, -hh), pt(hw, 0),
+        pt(hw * 0.45, hh), pt(hw * 0.45, hh * 0.35),
+        pt(-hw * 0.45, hh * 0.35), pt(-hw * 0.45, hh)
+      ],
+      curved: false
+    };
+  }
+  if (shapeType === 'heart') {
+    return {
+      points: [
+        pt(0, hh), pt(-hw * 0.85, hh * 0.15), pt(-hw, -hh * 0.45),
+        pt(-hw * 0.5, -hh), pt(0, -hh * 0.48),
+        pt(hw * 0.5, -hh), pt(hw, -hh * 0.45), pt(hw * 0.85, hh * 0.15)
+      ],
+      curved: true
+    };
+  }
+  if (shapeType === 'callout') {
+    return {
+      points: [
+        pt(-hw, -hh), pt(hw, -hh), pt(hw, hh * 0.45),
+        pt(-hw * 0.15, hh * 0.45), pt(-hw * 0.55, hh), pt(-hw * 0.48, hh * 0.45),
+        pt(-hw, hh * 0.45)
+      ],
+      curved: false
+    };
+  }
   // rect
   return { points: [pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)], curved: false };
 }
 
-export function sampleCurveWithSegs(pts, curved, closed = false, steps = 8) {
-  const out = [];
-  if (!pts || pts.length < 2) return out;
+export function sampleCurveWithSegs(rawPts, curved, closed = false, steps = 8) {
+  const pts = toArraySafe(rawPts), out = [];
+  if (pts.length < 2) return out;
   const n = pts.length, segs = closed ? n : n - 1;
   for (let i = 0; i < segs; i++) {
     const j = (i + 1) % n, p1 = pts[i], p2 = pts[j];
@@ -125,7 +220,8 @@ export function findNearestOnItem(item, worldPt) {
   return best;
 }
 
-export function isNearBBox(pts, worldPt, pad) {
+export function isNearBBox(rawPts, worldPt, pad) {
+  const pts = toArraySafe(rawPts);
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
@@ -145,7 +241,7 @@ export function findSnapPoint(worldPt, excludeId = null, tight = false) {
       if (Math.abs(worldPt.x - item.x) > threshold || Math.abs(worldPt.y - item.y) > threshold) continue;
       const d = Math.hypot(worldPt.x - item.x, worldPt.y - item.y);
       if (d < threshold && (!best || d < best.dist)) best = { x: item.x, y: item.y, dist: d };
-    } else if (['rail', 'road', 'river', 'boundary'].includes(item.type) && item.points?.length >= 2) {
+    } else if (['rail', 'road', 'river', 'boundary'].includes(item.type) && toArraySafe(item.points).length >= 2) {
       if (!isNearBBox(item.points, worldPt, bboxPad)) continue;
       const np = findNearestOnItem(item, worldPt);
       if (np && np.dist < threshold && (!best || np.dist < best.dist)) best = { x: np.x, y: np.y, dist: np.dist };
@@ -156,15 +252,15 @@ export function findSnapPoint(worldPt, excludeId = null, tight = false) {
 
 function ringsToTurfPoly(rings) {
   return turf.polygon(rings.map(r => {
-    const coords = r.map(p => [p.x / 1000, p.y / 1000]);
+    const coords = toArraySafe(r).map(p => [p.x / 1000, p.y / 1000]);
     if (coords.length && (coords[0][0] !== coords[coords.length-1][0] || coords[0][1] !== coords[coords.length-1][1])) coords.push([...coords[0]]);
     return coords;
   }));
 }
 
 function turfGeomToRingsList(geom) {
-  if (geom.type === 'Polygon') return [geom.coordinates.map(r => r.slice(0, -1).map(([x, y]) => ({ x: x * 1000, y: y * 1000 })))];
-  if (geom.type === 'MultiPolygon') return geom.coordinates.map(p => p.map(r => r.slice(0, -1).map(([x, y]) => ({ x: x * 1000, y: y * 1000 }))));
+  if (geom.type === 'Polygon') return [geom.coordinates.map(r => r.slice(0, -1).map(([x, y]) => ({ x: round1(x * 1000), y: round1(y * 1000) })))];
+  if (geom.type === 'MultiPolygon') return geom.coordinates.map(p => p.map(r => r.slice(0, -1).map(([x, y]) => ({ x: round1(x * 1000), y: round1(y * 1000) }))));
   return [];
 }
 
@@ -172,11 +268,15 @@ export function mergeOverlappingTerrains(targetItem) {
   if (typeof turf === 'undefined') return;
   const sameType = Object.values(state.items).filter(it => it.type === 'terrain' && it.terrainType === targetItem.terrainType && it.id !== targetItem.id);
   if (!sameType.length) return;
-  let current = ringsToTurfPoly(targetItem.rings || [targetItem.points]);
+  const getRings = it => {
+    const rs = toArraySafe(it.rings).map(toArraySafe).filter(r => r.length >= 3);
+    return rs.length ? rs : [toArraySafe(it.points)];
+  };
+  let current = ringsToTurfPoly(getRings(targetItem));
   const mergedIds = [];
   for (const other of sameType) {
     try {
-      const of = ringsToTurfPoly(other.rings || [other.points]);
+      const of = ringsToTurfPoly(getRings(other));
       if (!turf.booleanDisjoint(current, of)) {
         const u = turf.union(turf.featureCollection([current, of]));
         if (u) { current = u; mergedIds.push(other.id); }
@@ -185,11 +285,13 @@ export function mergeOverlappingTerrains(targetItem) {
   }
   if (mergedIds.length) {
     const list = turfGeomToRingsList(current.geometry);
+    hooks.recordHistory?.();
     hooks.deleteItemsBatch([targetItem.id, ...mergedIds]);
     list.forEach(rings => hooks.saveItem({
       id: uid('ter'), type: 'terrain', terrainType: targetItem.terrainType,
       name: targetItem.name || '', curved: !!targetItem.curved, lod: targetItem.lod || 'wide',
-      points: rings[0], rings
+      points: rings[0],
+      ...(rings.length > 1 ? { rings } : {})
     }));
     showToast(`重なった地形を${mergedIds.length + 1}個合体しました`);
   }
