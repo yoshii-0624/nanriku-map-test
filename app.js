@@ -1,10 +1,10 @@
 import {
   MAPPLE_BG, state, runtime, dom, hooks,
-  uid, round1, showToast, clientToWorld,
+  uid, round1, showToast, clientToWorld, isPolygonType,
   setSelectionIds, selectWithGroupAwareness,
   getEffectiveTextBoxWidth, worldToTextLocal
 } from "./state.js";
-import { getEffectiveHandles, findNearestOnItem, findSnapPoint, mergeOverlappingTerrains } from "./geometry.js";
+import { getEffectiveHandles, findNearestOnItem, findSnapPoint, createShapePoints, mergeOverlappingTerrains } from "./geometry.js";
 import { initFirebase, saveItem, saveItemsBatch, deleteItem, deleteItemsBatch, saveMeta } from "./storage.js";
 import { updateViewport, applyLayerOrder, renderAll, renderBaseImages, renderLayer, renderDraftLayer, scheduleDragRender } from "./render.js";
 import {
@@ -12,7 +12,8 @@ import {
   updateCurrentMapHeader, openRoomLockModal, renderMapRegistryList,
   updateSelectionBars, renderLayerOrderUI, renderBaseImageList, syncBaseEditorInputs,
   renderRightPanel, updateDrawingBanner, openVertexChoiceModal, closeChoiceModal,
-  groupSelectedItems, ungroupSelectedItems, pickColorFromItem, initUIEvents
+  groupSelectedItems, ungroupSelectedItems, regroupSelectedItems, duplicateSelectedItems,
+  pickColorFromItem, initUIEvents
 } from "./ui.js";
 
 dom.containerEl.style.backgroundColor = MAPPLE_BG;
@@ -36,7 +37,7 @@ function addVertexAt(item, segIdx, pt) {
 
 function removeVertex(id, idx) {
   const it = state.items[id]; if (!it?.points) return;
-  const min = it.type === 'terrain' ? 3 : 2;
+  const min = isPolygonType(it.type) ? 3 : 2;
   if (it.points.length <= min) { showToast(`最小${min}点のため削除できません`); return; }
   it.points.splice(idx, 1);
   if (it.type === 'terrain') it.rings = [it.points];
@@ -44,7 +45,7 @@ function removeVertex(id, idx) {
 }
 
 function finishDrawing() {
-  const pts = state.drawingPoints, tool = state.tool, min = tool === 'terrain' ? 3 : 2;
+  const pts = state.drawingPoints, tool = state.tool, min = isPolygonType(tool) ? 3 : 2;
   if (pts.length < min) { cancelDrawing(); return; }
   const d = state.draft[tool];
   const item = { id: uid(tool.slice(0, 3)), type: tool, ...JSON.parse(JSON.stringify(d)), points: pts.map(p => ({ x: round1(p.x), y: round1(p.y) })) };
@@ -61,7 +62,7 @@ function cancelDrawing() {
 }
 
 function placeDrawingVertex(world) {
-  const pt = (state.tool !== 'terrain' && findSnapPoint(world)) || world;
+  const pt = (!isPolygonType(state.tool) && findSnapPoint(world)) || world;
   const last = state.drawingPoints[state.drawingPoints.length - 1];
   if (!last || Math.hypot(last.x - pt.x, last.y - pt.y) > 4 / state.zoom) {
     state.drawingPoints.push({ x: round1(pt.x), y: round1(pt.y) });
@@ -74,6 +75,19 @@ function placePointToolItem(world) {
   const item = { id: uid(state.tool.slice(0, 3)), type: state.tool, ...JSON.parse(JSON.stringify(state.draft[state.tool])), x: round1(pt.x), y: round1(pt.y) };
   saveItem(item);
   showToast(`${{station:'駅',symbol:'記号',text:'文字'}[state.tool]}を設置しました`);
+}
+
+function placeShapeToolItem(world) {
+  const d = state.draft.shape;
+  const { points, curved } = createShapePoints(d.shapeType, world.x, world.y, d.sizeW || 100, d.sizeH || 70);
+  const item = {
+    id: uid('shp'), type: 'shape',
+    ...JSON.parse(JSON.stringify(d)),
+    curved: d.shapeType === 'circle' ? true : !!d.curved || curved,
+    points
+  };
+  saveItem(item);
+  showToast('図形を配置しました（選択すると頂点を自由に変形できます）');
 }
 
 function setTool(tool) {
@@ -131,7 +145,7 @@ function startMultiShiftDrag(world) {
   const snapshots = state.selectedIds.map(id => {
     const it = state.items[id]; if (!it) return null;
     if (Array.isArray(it.points)) return { id, kind: 'points', origPoints: JSON.parse(JSON.stringify(it.points)), origRings: it.rings ? JSON.parse(JSON.stringify(it.rings)) : null };
-    return { id, kind: 'point', origX: it.x, origY: it.y };
+    return { id, kind: 'point', origX: it.x || 0, origY: it.y || 0 };
   }).filter(Boolean);
   runtime.draggingItem = { kind: 'multi', startX: world.x, startY: world.y, snapshots, moved: false };
 }
@@ -186,8 +200,8 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
 
     if (!additive && isSingleLine && state.vertexMode === 'shift') { startLineShiftDrag(sel, world); return; }
 
-    if (!additive && state.selectedIds.length === 1 && sel && ['station', 'symbol', 'text'].includes(sel.type) && state.pointMoveUnlocked) {
-      runtime.draggingItem = { id: sel.id, kind: 'point', startX: world.x, startY: world.y, origX: sel.x, origY: sel.y, moved: false };
+    if (!additive && state.selectedIds.length === 1 && sel && ['station', 'symbol', 'text', 'image'].includes(sel.type) && state.pointMoveUnlocked) {
+      runtime.draggingItem = { id: sel.id, kind: 'point', startX: world.x, startY: world.y, origX: sel.x || 0, origY: sel.y || 0, moved: false };
       return;
     }
 
@@ -216,7 +230,7 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
 
     if (!additive && isSingleLine && state.vertexMode === 'curve' && sel.curved) {
       if (state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
-        const idx = state.selectedVertexIdx, p = sel.points[idx], isPoly = sel.type === 'terrain';
+        const idx = state.selectedVertexIdx, p = sel.points[idx], isPoly = isPolygonType(sel.type);
         const { hIn, hOut } = getEffectiveHandles(sel.points, idx, isPoly), hThresh = 44 / state.zoom;
         let bestKind = null, bestDist = Infinity;
         if (isPoly || idx > 0) { const dIn = Math.hypot(world.x - (p.x + hIn.x), world.y - (p.y + hIn.y)); if (dIn < hThresh && dIn < bestDist) { bestDist = dIn; bestKind = 'hIn'; } }
@@ -255,6 +269,11 @@ function handlePointerDown(clientX, clientY, target, button = 0, clickDetail = 1
   }
 
   if (['station', 'symbol', 'text'].includes(state.tool)) { placePointToolItem(world); return; }
+  if (state.tool === 'shape') {
+    if (state.draft.shape.shapeType !== 'free') { placeShapeToolItem(world); return; }
+    if (clickDetail >= 2 && state.drawingPoints.length > 0) return;
+    placeDrawingVertex(world); return;
+  }
   if (['rail', 'road', 'boundary', 'river', 'terrain'].includes(state.tool)) {
     if (clickDetail >= 2 && state.drawingPoints.length > 0) return;
     placeDrawingVertex(world);
@@ -297,7 +316,7 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
   if (runtime.draggingHandle) {
     const it = state.items[runtime.draggingHandle.id];
     if (it?.points[runtime.draggingHandle.index]) {
-      const idx = runtime.draggingHandle.index, pt = it.points[idx], isPoly = it.type === 'terrain';
+      const idx = runtime.draggingHandle.index, pt = it.points[idx], isPoly = isPolygonType(it.type);
       const dx = round1(world.x - pt.x), dy = round1(world.y - pt.y), cur = getEffectiveHandles(it.points, idx, isPoly);
       if (!pt.hIn) pt.hIn = cur.hIn; if (!pt.hOut) pt.hOut = cur.hOut;
       pt[runtime.draggingHandle.kind] = { x: dx, y: dy };
@@ -314,7 +333,7 @@ function handlePointerMove(clientX, clientY, isMouse = true) {
   if (runtime.draggingVertex) {
     const it = state.items[runtime.draggingVertex.id];
     if (it?.points[runtime.draggingVertex.index]) {
-      const snap = it.type !== 'terrain' ? findSnapPoint(world, it.id, true) : null;
+      const snap = !isPolygonType(it.type) ? findSnapPoint(world, it.id, true) : null;
       state.snapTarget = snap; const pt = snap || world;
       it.points[runtime.draggingVertex.index].x = round1(pt.x); it.points[runtime.draggingVertex.index].y = round1(pt.y);
       if (it.type === 'terrain') it.rings = [it.points];
@@ -402,7 +421,7 @@ dom.svgEl.addEventListener('touchstart', e => {
   if (e.touches.length === 1) {
     e.preventDefault(); const t = e.touches[0];
     if (state.eyedropperCallback) { handlePointerDown(t.clientX, t.clientY, document.elementFromPoint(t.clientX, t.clientY), 0, 1); return; }
-    const isDrawTool = ['rail','road','boundary','river','terrain','station','symbol','text'].includes(state.tool);
+    const isDrawTool = ['rail','road','boundary','river','terrain','shape','station','symbol','text'].includes(state.tool);
     if (isDrawTool) runtime.touchTapCandidate = { x: t.clientX, y: t.clientY, moved: false };
     else handlePointerDown(t.clientX, t.clientY, document.elementFromPoint(t.clientX, t.clientY), 0, 1);
   }
@@ -435,7 +454,10 @@ dom.svgEl.addEventListener('touchend', e => {
         if (hitEl && autoSelectItem(hitEl.dataset.id)) { handlePointerUp(); return; }
       }
       if (['station', 'symbol', 'text'].includes(state.tool)) placePointToolItem(clientToWorld(x, y));
-      else if (['rail', 'road', 'boundary', 'river', 'terrain'].includes(state.tool)) placeDrawingVertex(clientToWorld(x, y));
+      else if (state.tool === 'shape') {
+        if (state.draft.shape.shapeType !== 'free') placeShapeToolItem(clientToWorld(x, y));
+        else placeDrawingVertex(clientToWorld(x, y));
+      } else if (['rail', 'road', 'boundary', 'river', 'terrain'].includes(state.tool)) placeDrawingVertex(clientToWorld(x, y));
     }
     runtime.touchTapCandidate = null; handlePointerUp();
   }
@@ -467,6 +489,10 @@ window.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
     e.preventDefault();
     if (e.shiftKey) ungroupSelectedItems(); else groupSelectedItems();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && state.selectedIds.length) {
+    e.preventDefault();
+    duplicateSelectedItems();
   }
   if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedIds.length) {
     if (state.selectedIds.length >= 2) {
