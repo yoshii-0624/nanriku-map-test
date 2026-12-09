@@ -129,9 +129,9 @@ export const state = {
     rail: { name: '路線', railStyleId: 'jnr', color: '#1e293b', width: 5, jnr: true, doubleLine: false, tramTriple: false, dash: '', curved: true, showLabel: false, labelSize: 11, labelPosPct: 50, lod: 'wide' },
     station: { name: '駅', style: 'box', labelPos: 'right', major: true, color: '#1e293b', vertical: false, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, fontSize: 11, badges: [], lod: 'wide' },
     road: { name: '道路', roadType: 'expressway', color: '#2da46e', borderColor: '#166534', width: 7, curved: true, showLabel: false, labelSize: 10, labelPosPct: 50, lod: 'wide' },
-    symbol: { symbolId: 'map_pin', name: '市役所', labelPos: 'right', color: '#ea4335', size: 1.1, fontSize: 12, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, lod: 'mid' },
-    text: { text: '地名', size: 18, color: '#334155', bold: true, italic: false, halo: true, haloColor: '#ffffff', haloWidth: 4, spacing: 2, rotate: 0, align: 'center', boxWidth: 0, fontId: 'hiragino_kaku', lod: 'wide' },
-    shape: { shapeType: 'rect', name: '図形', fillColor: '#93c5fd', fillOpacity: 60, color: '#2563eb', strokeWidth: 2, dash: '', sizeW: 100, sizeH: 70, curved: false, lod: 'wide' },
+　　symbol: { symbolId: 'map_pin', name: '市役所', labelPos: 'right', color: '#ea4335', size: 1.1, fontSize: 12, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, halo: true, haloColor: '#ffffff', haloWidth: 3, lod: 'mid' },
+    text: { text: '地名', size: 18, color: '#334155', bold: true, italic: false, vertical: false, halo: true, haloColor: '#ffffff', haloWidth: 4, spacing: 2, rotate: 0, align: 'center', boxWidth: 0, fontId: 'hiragino_kaku', lod: 'wide' },
+    shape: { shapeType: 'rect', name: '図形', fillColor: '#93c5fd', fillOpacity: 60, color: '#2563eb', strokeWidth: 2, strokeJoin: 'round', dash: '', sizeW: 100, sizeH: 70, curved: false, lod: 'wide' },
     boundary: { name: '境界線', color: '#94a3b8', width: 2.5, dash: '8 4 2 4', doubleLine: false, curved: true, showLabel: false, labelSize: 10, labelPosPct: 50, lod: 'mid' },
     terrain: { terrainType: 'plain', name: '', curved: true, autoMerge: false, lod: 'wide' },
     river: { name: '河川', color: '#7cc7ed', width: 6, curved: true, showLabel: false, labelSize: 11, labelPosPct: 50, lod: 'wide' }
