@@ -1,7 +1,8 @@
 import { SYMBOL_CATS, SYMBOLS, TERRAIN_TYPES, FONT_OPTIONS } from "./symbols.js";
 import {
-  LAYER_LABELS, RAIL_STYLES, ROAD_PRESETS, state, runtime, dom, hooks,
-  uid, esc, showToast, isItemSelected, setSelectionIds, selectWithGroupAwareness,
+  LAYER_LABELS, RAIL_STYLES, ROAD_PRESETS, SHAPE_TYPES, state, runtime, dom, hooks,
+  uid, esc, round1, showToast, isItemSelected, setSelectionIds, selectWithGroupAwareness,
+  getGroupBadgeMap, canRegroupSelection,
   detectRailStyleId, getRailStylePatch, getDefaultTextBoxWidth, getEffectiveTextBoxWidth,
   isRoomOwner, markRoomUnlocked, normalizeHex, getStationBadges, getItemDisplayTitle
 } from "./state.js";
@@ -124,7 +125,7 @@ function copyShareUrl(roomId, title) {
   navigator.clipboard?.writeText(u.toString()).then(() => showToast(`「${title}」の招待URLをコピーしました`)).catch(() => prompt('このURLを仲間に共有してください：', u.toString()));
 }
 
-// ==================== 選択中バー＆グループ化 ====================
+// ==================== 選択中バー＆グループ化・再グループ・複製 ====================
 export function updateSelectionBars() {
   const vBar = document.getElementById('vertexEditBar');
   const pBar = document.getElementById('pointMoveBar');
@@ -139,7 +140,8 @@ export function updateSelectionBars() {
     mMoveBtn.className = state.multiMoveUnlocked
       ? 'shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-sky-600 text-white font-bold text-[11px] shadow transition'
       : 'shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition';
-    document.getElementById('ungroupBtn').classList.toggle('hidden', !state.selectedIds.some(id => !!state.items[id]?.groupId));
+    document.getElementById('ungroupBtn')?.classList.toggle('hidden', !state.selectedIds.some(id => !!state.items[id]?.groupId));
+    document.getElementById('regroupBtn')?.classList.toggle('hidden', !canRegroupSelection());
     return;
   }
   mBar.classList.add('hidden');
@@ -171,7 +173,7 @@ export function updateSelectionBars() {
     } else actBox.classList.add('hidden');
   } else vBar.classList.add('hidden');
 
-  const isPointSel = state.tool === 'select' && sel && ['station', 'symbol', 'text'].includes(sel.type);
+  const isPointSel = state.tool === 'select' && sel && ['station', 'symbol', 'text', 'image'].includes(sel.type);
   if (isPointSel) {
     pBar.classList.remove('hidden');
     const btn = document.getElementById('pointMoveToggleBtn');
@@ -184,7 +186,7 @@ export function updateDrawingBanner() {
   const b = document.getElementById('drawingBanner');
   if (!state.drawingPoints.length) { b.classList.add('hidden'); return; }
   b.classList.remove('hidden');
-  const min = state.tool === 'terrain' ? 3 : 2;
+  const min = (state.tool === 'terrain' || state.tool === 'shape') ? 3 : 2;
   document.getElementById('drawingGuideText').textContent = `頂点: ${state.drawingPoints.length}（最小${min}点）`;
 }
 
@@ -202,19 +204,96 @@ export function groupSelectedItems() {
   if (state.selectedIds.length < 2) { showToast('2個以上選択してからグループ化してください'); return; }
   const gid = uid('grp');
   const updated = state.selectedIds.map(id => ({ ...state.items[id], groupId: gid }));
-  saveItemsBatch(updated); updateSelectionBars(); renderRightPanel();
-  showToast(`${updated.length}個のオブジェクトをグループ化しました`);
+  state.lastGroupMembers = [...state.selectedIds];
+  saveItemsBatch(updated); updateSelectionBars(); renderRightPanel(); renderObjectListModal();
+  const badge = getGroupBadgeMap()[gid]?.label || 'G';
+  showToast(`${updated.length}個をグループ（${badge}）にしました`);
 }
 
 export function ungroupSelectedItems() {
   const targets = state.selectedIds.map(id => state.items[id]).filter(it => it && it.groupId);
   if (!targets.length) return;
-  const updated = targets.map(it => { const copy = { ...it }; delete copy.groupId; return copy; });
-  saveItemsBatch(updated); updateSelectionBars(); renderRightPanel();
-  showToast('グループを解除しました');
+  const gids = [...new Set(targets.map(it => it.groupId))];
+  const allMembers = Object.values(state.items).filter(it => gids.includes(it.groupId));
+  state.lastGroupMembers = allMembers.map(it => it.id);
+  const updated = allMembers.map(it => { const copy = { ...it }; delete copy.groupId; return copy; });
+  saveItemsBatch(updated); updateSelectionBars(); renderRightPanel(); renderObjectListModal();
+  showToast('グループを解除しました（「再グループ」で戻せます）');
 }
 
-// ==================== オブジェクト一覧パネル（右端ドック・直接リネーム） ====================
+export function regroupSelectedItems() {
+  const alive = (state.lastGroupMembers || []).filter(id => !!state.items[id]);
+  if (alive.length < 2) { showToast('再グループ化できる対象がありません'); return; }
+  const gid = uid('grp');
+  const updated = alive.map(id => ({ ...state.items[id], groupId: gid }));
+  setSelectionIds(alive);
+  saveItemsBatch(updated); updateSelectionBars(); renderRightPanel(); renderObjectListModal();
+  const badge = getGroupBadgeMap()[gid]?.label || 'G';
+  showToast(`${updated.length}個を再グループ化（${badge}）しました`);
+}
+
+export function duplicateSelectedItems() {
+  const targets = state.selectedIds.map(id => state.items[id]).filter(Boolean);
+  if (!targets.length) { showToast('複製するオブジェクトを選択してください'); return; }
+  const offset = Math.max(12, Math.round(28 / state.zoom));
+  const gidMap = {};
+  const clones = targets.map(orig => {
+    const copy = JSON.parse(JSON.stringify(orig));
+    copy.id = uid(orig.type.slice(0, 3));
+    if (copy.groupId) {
+      if (!gidMap[copy.groupId]) gidMap[copy.groupId] = uid('grp');
+      copy.groupId = gidMap[copy.groupId];
+    }
+    if (Array.isArray(copy.points)) {
+      copy.points = copy.points.map(p => ({ ...p, x: round1(p.x + offset), y: round1(p.y + offset) }));
+      if (Array.isArray(copy.rings)) {
+        copy.rings = copy.rings.map(r => r.map(p => ({ ...p, x: round1(p.x + offset), y: round1(p.y + offset) })));
+      }
+    } else if (typeof copy.x === 'number' && typeof copy.y === 'number') {
+      copy.x = round1(copy.x + offset);
+      copy.y = round1(copy.y + offset);
+    }
+    return copy;
+  });
+  clones.forEach(c => { state.items[c.id] = c; });
+  setSelectionIds(clones.map(c => c.id));
+  saveItemsBatch(clones);
+  updateSelectionBars(); renderRightPanel(); renderObjectListModal();
+  showToast(`${clones.length}個を複製しました`);
+}
+
+function addImageObjectsFromFiles(files) {
+  const r = dom.svgEl.getBoundingClientRect();
+  const centerX = round1((-state.panX + r.width / 2) / state.zoom);
+  const centerY = round1((-state.panY + r.height / 2) / state.zoom);
+
+  Array.from(files).forEach((file, idx) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const imgObj = new Image();
+      imgObj.onload = () => {
+        const w = imgObj.naturalWidth || 600, h = imgObj.naturalHeight || 400;
+        const initScale = w > 500 ? Math.max(15, Math.round((400 / w) * 100)) : 100;
+        const item = {
+          id: uid('img'), type: 'image',
+          name: file.name.replace(/\.[^.]+$/, '') || '画像',
+          dataUrl: reader.result,
+          x: round1(centerX + idx * 24), y: round1(centerY + idx * 24),
+          w, h, scale: initScale, opacity: 100, saturate: 100, rotate: 0, lod: 'wide'
+        };
+        saveItem(item);
+        state.tool = 'select';
+        setSelectionIds([item.id]);
+        updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
+        showToast(`画像「${item.name}」をオブジェクトとして追加しました`);
+      };
+      imgObj.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+// ==================== オブジェクト一覧パネル（右端ドック・直接リネーム・複数G対応） ====================
 let objListFolded = false;
 function applyObjectListFold() {
   const drawer = document.getElementById('objectListDrawer');
@@ -234,7 +313,12 @@ function renderObjectListModal() {
     return true;
   }).sort((a, b) => (b.zIndex || 0) - (a.zIndex || 0));
 
+  const gMap = getGroupBadgeMap();
+  const hasGroup = state.selectedIds.some(id => !!state.items[id]?.groupId);
   document.getElementById('objListSelInfo').textContent = `${state.selectedIds.length}個選択中`;
+  document.getElementById('objListUngroupBtn')?.classList.toggle('hidden', !hasGroup);
+  document.getElementById('objListRegroupBtn')?.classList.toggle('hidden', !canRegroupSelection());
+
   body.innerHTML = '';
   if (!list.length) { body.innerHTML = `<div class="text-center text-slate-400 py-8">該当するオブジェクトがありません</div>`; return; }
 
@@ -243,13 +327,17 @@ function renderObjectListModal() {
     const checked = isItemSelected(it.id);
     const curName = it.type === 'text' ? (it.text || '') : (it.name || '');
     const ph = getItemDisplayTitle(it);
+    const gInfo = it.groupId ? gMap[it.groupId] : null;
     const row = document.createElement('div');
-    row.className = `flex items-center gap-1.5 px-1.5 py-1 rounded-lg border ${checked ? 'bg-indigo-50 border-indigo-400' : 'bg-white border-slate-200'}`;
+    row.className = `flex items-center gap-1 px-1.5 py-1 rounded-lg border ${checked ? 'bg-indigo-50 border-indigo-400' : 'bg-white border-slate-200'}`;
     row.innerHTML = `
       <input type="checkbox" class="obj-list-cb accent-indigo-600 shrink-0" ${checked ? 'checked' : ''}/>
       <span class="px-1 py-0.5 rounded bg-slate-100 text-slate-500 text-[9px] font-bold shrink-0">${(LAYER_LABELS[it.type] || it.type).slice(0, 2)}</span>
-      <input type="text" class="obj-name-input flex-1 min-w-0 bg-transparent border border-transparent focus:border-indigo-400 focus:bg-white rounded px-1 py-0.5 font-semibold text-slate-800 text-[11px]" value="${esc(curName)}" placeholder="${esc(ph)}"/>
-      ${it.groupId ? '<span class="px-1 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[8px] font-bold shrink-0">G</span>' : ''}
+      <div class="flex items-center gap-0.5 flex-1 min-w-0 bg-slate-50/70 focus-within:bg-white border border-slate-200 focus-within:border-indigo-400 rounded px-1">
+        <span class="text-[10px] shrink-0 opacity-70" title="タップして名前を変更">✏️</span>
+        <input type="text" class="obj-name-input w-full min-w-0 bg-transparent py-0.5 font-semibold text-slate-800 text-[11px] focus:outline-none" value="${esc(curName)}" placeholder="${esc(ph)}"/>
+      </div>
+      ${gInfo ? `<span class="px-1 py-0.5 rounded ${gInfo.cls} text-[8px] font-bold shrink-0">${gInfo.label}</span>` : ''}
       <button type="button" class="obj-focus-btn px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-[10px] font-semibold shrink-0">選択</button>`;
 
     row.querySelector('.obj-list-cb').onchange = () => {
@@ -257,8 +345,7 @@ function renderObjectListModal() {
       updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
     };
     row.querySelector('.obj-name-input').onchange = e => {
-      const val = e.target.value;
-      const latest = state.items[it.id];
+      const val = e.target.value, latest = state.items[it.id];
       if (!latest) return;
       if (latest.type === 'text') saveItem({ ...latest, text: val });
       else saveItem({ ...latest, name: val });
@@ -379,6 +466,7 @@ function bindColorControl(id, onChange) {
 
 export function pickColorFromItem(it) {
   if (!it) return null;
+  if (it.type === 'shape' && it.fillColor) return normalizeHex(it.fillColor);
   if (it.color) return normalizeHex(it.color);
   if (it.type === 'terrain') return normalizeHex((TERRAIN_TYPES[it.terrainType] || TERRAIN_TYPES.plain).color);
   return null;
@@ -423,17 +511,13 @@ function moveZOrder(it, dir) {
     .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
   const idx = same.findIndex(x => x.id === it.id);
   if (idx === -1 || same.length < 2) return;
-
   const [target] = same.splice(idx, 1);
   if (dir === 'front') same.push(target);
   else if (dir === 'back') same.unshift(target);
   else if (dir === 'forward') same.splice(Math.min(same.length, idx + 1), 0, target);
   else if (dir === 'backward') same.splice(Math.max(0, idx - 1), 0, target);
-
-  const reindexed = same.map((item, i) => ({ ...item, zIndex: i }));
-  saveItemsBatch(reindexed);
-  const label = { front: '最前面', forward: '1つ前面', backward: '1つ背面', back: '最背面' }[dir];
-  showToast(`${label}へ移動しました`);
+  saveItemsBatch(same.map((item, i) => ({ ...item, zIndex: i })));
+  showToast(`${{ front: '最前面', forward: '1つ前面', backward: '1つ背面', back: '最背面' }[dir]}へ移動しました`);
 }
 
 function renderZOrderButtons() {
@@ -481,6 +565,9 @@ function renderRailStyleSelect(id, currentStyleId) {
 }
 function renderRoadTypeSelect(id, currentType) {
   return `<label class="block"><span class="text-slate-500 text-[11px]">道路の種類（プリセット）</span><select id="${id}" class="w-full mt-0.5 px-2 py-1.5 border border-indigo-300 rounded-lg bg-white text-[11px] font-semibold">${ROAD_PRESETS.map(r => `<option value="${r.id}" ${currentType===r.id?'selected':''}>${esc(r.label)}</option>`).join('')}</select></label>`;
+}
+function renderShapeTypeSelect(id, currentType) {
+  return `<label class="block"><span class="text-slate-500 text-[11px]">図形の種類</span><select id="${id}" class="w-full mt-0.5 px-2 py-1.5 border border-indigo-300 rounded-lg bg-white text-[11px] font-semibold">${SHAPE_TYPES.map(s => `<option value="${s.id}" ${currentType===s.id?'selected':''}>${esc(s.label)}</option>`).join('')}</select></label>`;
 }
 
 function renderSymbolPicker(currentId, btnClass) {
@@ -570,14 +657,17 @@ export function renderRightPanel() {
   const panel = document.getElementById('panelProps');
   if (state.tool === 'select' && state.selectedIds.length >= 2) {
     const hasGroup = state.selectedIds.some(id => !!state.items[id]?.groupId);
+    const canRegroup = canRegroupSelection();
     panel.innerHTML = `
-      <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2.5">
+      <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2">
         <div class="font-bold text-indigo-900">${state.selectedIds.length}個のオブジェクトを選択中</div>
-        <p class="text-[11px] text-slate-600">グループ化すると、次回から1つタップするだけでまとめて選択・移動できます。</p>
+        <p class="text-[11px] text-slate-600">複数組のグループ作成・再グループ化・一括複製ができます。</p>
         <div class="grid grid-cols-2 gap-1.5">
           <button id="pGroupBtn" class="py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">グループ化</button>
           <button id="pUngroupBtn" class="py-2 rounded-lg ${hasGroup?'bg-amber-500 hover:bg-amber-400 text-white':'bg-slate-200 text-slate-400 pointer-events-none'} font-bold">グループ解除</button>
         </div>
+        ${canRegroup ? '<button id="pRegroupBtn" class="w-full py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold">直前の組み合わせを再グループ化</button>' : ''}
+        <button id="pMultiDupBtn" class="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">選択中をまとめて複製</button>
         <button id="pMultiMoveBtn" class="w-full py-2 rounded-lg ${state.multiMoveUnlocked?'bg-sky-600 text-white':'bg-white border border-slate-300 text-slate-700'} font-bold">
           ${state.multiMoveUnlocked ? 'まとめて移動: ON（ドラッグで移動）' : 'まとめて移動をONにする'}
         </button>
@@ -585,6 +675,8 @@ export function renderRightPanel() {
       </div>`;
     document.getElementById('pGroupBtn').onclick = groupSelectedItems;
     document.getElementById('pUngroupBtn').onclick = ungroupSelectedItems;
+    if (canRegroup) document.getElementById('pRegroupBtn').onclick = regroupSelectedItems;
+    document.getElementById('pMultiDupBtn').onclick = duplicateSelectedItems;
     document.getElementById('pMultiMoveBtn').onclick = () => { state.multiMoveUnlocked = !state.multiMoveUnlocked; updateSelectionBars(); renderAll(); renderRightPanel(); };
     document.getElementById('pMultiDelBtn').onclick = () => { if (confirm(`${state.selectedIds.length}個のオブジェクトを撤去しますか？`)) deleteItemsBatch([...state.selectedIds]); };
     return;
@@ -593,15 +685,18 @@ export function renderRightPanel() {
   const sel = state.items[state.selectedId];
   if (state.tool === 'select' && sel) { panel.innerHTML = renderSelectedEditorHTML(sel); bindSelectedEditorEvents(sel); return; }
   if (state.tool === 'select' || state.tool === 'pan') {
+    const canRegroup = canRegroupSelection();
     panel.innerHTML = `
-      <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-slate-600">
+      <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-slate-600">
         <div class="font-bold text-slate-800">操作ガイド</div>
         <ul class="list-disc pl-4 space-y-1 text-[11px]">
-          <li><b>頂点の傾き</b>：同じ線の別の頂点をタップしてもモードを維持したまま連続調整できます</li>
-          <li><b>複数選択・グループ化</b>：PCは <b>Shift+クリック</b>、スマホは左下の <b>複数選択: ON</b> で複数選択→グループ化できます</li>
-          <li><b>前後順・オブジェクト一覧</b>：選択パネルの最前面／最背面や、右上の <b>「一覧」</b> ボタンから管理できます</li>
+          <li><b>図形ツール</b>：四角・丸・星・矢印などを配置し、頂点の移動や追加で自由に変形できます</li>
+          <li><b>複数グループ・再グループ</b>：グループごとに色分け番号（G1・G2…）が付き、解除後も再グループ化できます</li>
+          <li><b>複製・画像オブジェクト</b>：選択中の「複製」ボタン（PCはCtrl+D）や、一覧の「＋画像」から画像を配置できます</li>
         </ul>
+        ${canRegroup ? '<button id="guideRegroupBtn" class="w-full py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-[11px]">直前に解除したグループを再グループ化</button>' : ''}
       </div>`;
+    if (canRegroup) document.getElementById('guideRegroupBtn').onclick = regroupSelectedItems;
     return;
   }
   panel.innerHTML = renderDraftEditorHTML(state.tool);
@@ -662,6 +757,25 @@ function renderDraftEditorHTML(tool) {
   }
 
   if (tool === 'text') return `<div class="font-bold text-slate-800">文字を配置</div>${renderTextControls('d', d, false)}`;
+
+  if (tool === 'shape') return `
+    <div class="font-bold text-slate-800">図形を配置（頂点変形・追加可）</div>
+    ${renderShapeTypeSelect('d_shapeType', d.shapeType || 'rect')}
+    <label class="block"><span class="text-slate-500">図形の名前</span><input id="d_name" value="${esc(d.name || '図形')}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
+    ${d.shapeType !== 'free' ? `
+      <div class="grid grid-cols-2 gap-2">
+        ${renderRangeNumber('d_sizeW', '初期幅', d.sizeW || 100, 20, 400, 5, 'px', 1000)}
+        ${renderRangeNumber('d_sizeH', '初期高さ', d.sizeH || 70, 20, 400, 5, 'px', 1000)}
+      </div>` : '<p class="text-[10px] text-indigo-700 bg-indigo-50 p-1.5 rounded-lg border border-indigo-200">地図上を3点以上タップし「確定」で自由な多角形を作成します。</p>'}
+    ${renderColorControl('d_fillColor', '塗りつぶし色', d.fillColor || '#93c5fd')}
+    ${renderRangeNumber('d_fillOpacity', '塗りの不透明度', d.fillOpacity ?? 60, 0, 100, 5, '%', 100)}
+    ${renderColorControl('d_color', '枠線の色', d.color || '#2563eb')}
+    ${renderRangeNumber('d_strokeWidth', '枠線の太さ', d.strokeWidth ?? 2, 0, 16, 0.1, 'px', 30)}
+    <select id="d_dash" class="w-full px-2 py-1.5 border rounded-lg bg-white text-[11px]">
+      <option value="" ${!d.dash?'selected':''}>実線枠</option><option value="8 5" ${d.dash==='8 5'?'selected':''}>破線枠</option><option value="3 4" ${d.dash==='3 4'?'selected':''}>点線枠</option>
+    </select>
+    ${renderLodSelect('d_lod', d.lod)}
+    <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線（ベジェ）</span></label>`;
 
   if (tool === 'boundary') return `
     <div class="font-bold text-slate-800">境界線・等高線・自由線</div>
@@ -748,7 +862,18 @@ function bindDraftEditorEvents(tool) {
     byId('d_rotate').oninput = e => { d.rotate = +e.target.value; byId('d_rot_v').textContent = d.rotate; };
     if (byId('d_fontSize')) byId('d_fontSize').oninput = e => { d.fontSize = +e.target.value; byId('d_fs_v').textContent = d.fontSize; };
   } else if (tool === 'text') bindTextControls('d', d, p => Object.assign(d, p), renderRightPanel);
-  else if (tool === 'boundary') {
+  else if (tool === 'shape') {
+    byId('d_shapeType').onchange = e => { d.shapeType = e.target.value; d.curved = (d.shapeType === 'circle'); renderRightPanel(); };
+    byId('d_name').oninput = e => d.name = e.target.value;
+    bindRangeNumber('d_sizeW', 20, 400, 5, v => d.sizeW = v, 1000);
+    bindRangeNumber('d_sizeH', 20, 400, 5, v => d.sizeH = v, 1000);
+    bindColorControl('d_fillColor', c => d.fillColor = c);
+    bindRangeNumber('d_fillOpacity', 0, 100, 5, v => d.fillOpacity = v, 100);
+    bindColorControl('d_color', c => d.color = c);
+    bindRangeNumber('d_strokeWidth', 0, 16, 0.1, v => d.strokeWidth = v, 30);
+    byId('d_dash').onchange = e => d.dash = e.target.value;
+    byId('d_curved').onchange = e => d.curved = e.target.checked;
+  } else if (tool === 'boundary') {
     document.querySelectorAll('.bnd-preset').forEach(b => b.onclick = () => {
       const m = { admin:{name:'境界線',color:'#94a3b8',width:2.5,dash:'8 4 2 4',doubleLine:false,curved:true,showLabel:false,lod:'mid'}, contour_m:{name:'等高線',color:'#b08354',width:1,dash:'',doubleLine:false,curved:true,showLabel:false,lod:'detail'}, contour_i:{name:'100',color:'#8c5e35',width:2,dash:'',doubleLine:false,curved:true,showLabel:true,labelSize:9.5,labelPosPct:50,lod:'mid'} };
       Object.assign(d, m[b.dataset.p]); renderRightPanel();
@@ -817,6 +942,39 @@ function renderSelectedEditorHTML(it) {
       ${!isSign ? `<label class="block"><span class="text-slate-500">文字サイズ (<span id="s_fs_v">${it.fontSize||12}</span>px)</span><input id="s_fontSize" type="range" min="6" max="48" value="${it.fontSize||12}" class="w-full mt-1 accent-indigo-600"/></label>` : ''}
       ${renderLodSelect('s_lod', it.lod||'mid')}`;
   } else if (it.type === 'text') body = renderTextControls('s', it, true);
+  else if (it.type === 'shape') body = `
+    <label class="block"><span class="text-slate-500">図形の名前</span><input id="s_name" value="${esc(it.name || '')}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
+    <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+      <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-700"><input id="s_shp_showLabel" type="checkbox" ${it.showLabel?'checked':''} class="accent-indigo-600"/><span>図形の中央に名前を表示</span></label>
+      <div id="s_shp_lblBox" class="${it.showLabel?'':'hidden'} pt-1">
+        ${renderRangeNumber('s_shp_labelSize', '文字サイズ', it.labelSize || 12, 8, 48, 1, 'px', 120)}
+      </div>
+    </div>
+    ${renderColorControl('s_fillColor', '塗りつぶし色', it.fillColor || '#93c5fd')}
+    ${renderRangeNumber('s_fillOpacity', '塗りの不透明度', it.fillOpacity ?? 60, 0, 100, 5, '%', 100)}
+    ${renderColorControl('s_color', '枠線の色', it.color || '#2563eb')}
+    ${renderRangeNumber('s_strokeWidth', '枠線の太さ', it.strokeWidth ?? 2, 0, 16, 0.1, 'px', 30)}
+    <select id="s_dash" class="w-full px-2 py-1.5 border rounded-lg bg-white text-[11px]">
+      <option value="" ${!it.dash?'selected':''}>実線枠</option><option value="8 5" ${it.dash==='8 5'?'selected':''}>破線枠</option><option value="3 4" ${it.dash==='3 4'?'selected':''}>点線枠</option>
+    </select>
+    ${renderLodSelect('s_lod', it.lod || 'wide')}
+    <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線（ベジェ）</span></label>`;
+  else if (it.type === 'image') body = `
+    <label class="block"><span class="text-slate-500">画像名</span><input id="s_name" value="${esc(it.name || '画像')}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
+    ${renderRangeNumber('s_imgScale', '拡大・縮小', it.scale ?? 100, 5, 500, 1, '%', 1000)}
+    <div class="flex gap-1">
+      <button type="button" id="s_imgScaleMinus" class="flex-1 py-1 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded font-semibold text-[11px]">-10%</button>
+      <button type="button" id="s_imgScaleReset" class="flex-1 py-1 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded font-semibold text-[11px]">100%</button>
+      <button type="button" id="s_imgScalePlus" class="flex-1 py-1 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded font-semibold text-[11px]">+10%</button>
+    </div>
+    <div class="grid grid-cols-2 gap-1.5">
+      <label class="block"><span class="text-[10px] text-slate-500">X座標</span><input id="s_imgX" type="number" step="1" value="${Math.round(it.x || 0)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
+      <label class="block"><span class="text-[10px] text-slate-500">Y座標</span><input id="s_imgY" type="number" step="1" value="${Math.round(it.y || 0)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
+    </div>
+    ${renderRangeNumber('s_imgRotate', '回転角度', it.rotate || 0, -180, 180, 1, '°', 360)}
+    ${renderRangeNumber('s_imgOpacity', '透明度（不透明度）', it.opacity ?? 100, 5, 100, 1, '%', 100)}
+    ${renderRangeNumber('s_imgSaturate', '彩度', it.saturate ?? 100, 0, 200, 1, '%', 300)}
+    ${renderLodSelect('s_lod', it.lod || 'wide')}`;
   else if (it.type === 'boundary') body = `
     <label class="block"><span class="text-slate-500">名称・標高数値</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '線の色', it.color||'#94a3b8')}
@@ -847,8 +1005,9 @@ function renderSelectedEditorHTML(it) {
     </div>
     ${body}
     ${renderZOrderButtons()}
-    <div class="pt-2 border-t border-slate-200">
-      <button id="deleteSelectedBtn" class="w-full py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold">このオブジェクトを撤去</button>
+    <div class="pt-2 border-t border-slate-200 grid grid-cols-2 gap-1.5">
+      <button id="duplicateSelectedBtn" class="py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">複製する</button>
+      <button id="deleteSelectedBtn" class="py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold">撤去する</button>
     </div>`;
 }
 
@@ -856,6 +1015,7 @@ function bindSelectedEditorEvents(it) {
   const patch = obj => { saveItem({ ...state.items[it.id], ...obj }); updateSelectionBars(); };
   const byId = id => document.getElementById(id);
   byId('deselectBtn').onclick = () => { setSelectionIds([]); updateSelectionBars(); renderAll(); renderRightPanel(); };
+  byId('duplicateSelectedBtn').onclick = duplicateSelectedItems;
   byId('deleteSelectedBtn').onclick = () => deleteItem(it.id);
   byId('zFrontBtn').onclick = () => moveZOrder(state.items[it.id], 'front');
   byId('zForwardBtn').onclick = () => moveZOrder(state.items[it.id], 'forward');
@@ -903,7 +1063,28 @@ function bindSelectedEditorEvents(it) {
     byId('s_rotate').oninput = e => { const v = +e.target.value; byId('s_rot_v').textContent = v; patch({ rotate: v }); };
     if (byId('s_fontSize')) byId('s_fontSize').oninput = e => { const v = +e.target.value; byId('s_fs_v').textContent = v; patch({ fontSize: v }); };
   } else if (it.type === 'text') bindTextControls('s', state.items[it.id], patch, renderRightPanel);
-  else if (it.type === 'boundary') {
+  else if (it.type === 'shape') {
+    byId('s_name').oninput = e => patch({ name: e.target.value });
+    byId('s_shp_showLabel').onchange = e => { const v = e.target.checked; byId('s_shp_lblBox').classList.toggle('hidden', !v); patch({ showLabel: v }); };
+    bindRangeNumber('s_shp_labelSize', 8, 48, 1, v => patch({ labelSize: v }), 120);
+    bindColorControl('s_fillColor', c => patch({ fillColor: c }));
+    bindRangeNumber('s_fillOpacity', 0, 100, 5, v => patch({ fillOpacity: v }), 100);
+    bindColorControl('s_color', c => patch({ color: c }));
+    bindRangeNumber('s_strokeWidth', 0, 16, 0.1, v => patch({ strokeWidth: v }), 30);
+    byId('s_dash').onchange = e => patch({ dash: e.target.value });
+    byId('s_curved').onchange = e => patch({ curved: e.target.checked });
+  } else if (it.type === 'image') {
+    byId('s_name').oninput = e => patch({ name: e.target.value });
+    bindRangeNumber('s_imgScale', 5, 500, 1, v => patch({ scale: v }), 1000);
+    byId('s_imgScaleMinus').onclick = () => { const v = Math.max(5, (state.items[it.id].scale ?? 100) - 10); patch({ scale: v }); renderRightPanel(); };
+    byId('s_imgScaleReset').onclick = () => { patch({ scale: 100 }); renderRightPanel(); };
+    byId('s_imgScalePlus').onclick = () => { const v = Math.min(1000, (state.items[it.id].scale ?? 100) + 10); patch({ scale: v }); renderRightPanel(); };
+    byId('s_imgX').oninput = e => patch({ x: +e.target.value || 0 });
+    byId('s_imgY').oninput = e => patch({ y: +e.target.value || 0 });
+    bindRangeNumber('s_imgRotate', -180, 180, 1, v => patch({ rotate: v }), 360);
+    bindRangeNumber('s_imgOpacity', 5, 100, 1, v => patch({ opacity: v }), 100);
+    bindRangeNumber('s_imgSaturate', 0, 200, 1, v => patch({ saturate: v }), 300);
+  } else if (it.type === 'boundary') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
     bindRangeNumber('s_width', 0.1, 12, 0.1, v => patch({ width: v }), 12);
@@ -935,6 +1116,10 @@ export function initUIEvents() {
   on('vModeAddBtn', 'onclick', () => { hooks.setVertexMode('add'); showToast('線の上をタップして頂点を追加'); });
   on('vModeDelBtn', 'onclick', () => { hooks.setVertexMode('delete'); showToast('消したい頂点をタップ'); });
 
+  on('vertexDupBtn', 'onclick', duplicateSelectedItems);
+  on('pointDupBtn', 'onclick', duplicateSelectedItems);
+  on('multiDupBtn', 'onclick', duplicateSelectedItems);
+
   on('pointMoveToggleBtn', 'onclick', () => {
     state.pointMoveUnlocked = !state.pointMoveUnlocked; updateSelectionBars(); renderAll();
     showToast(state.pointMoveUnlocked ? '画面のどこをドラッグしても移動できます' : '位置を固定しました');
@@ -947,6 +1132,7 @@ export function initUIEvents() {
   });
   on('groupBtn', 'onclick', groupSelectedItems);
   on('ungroupBtn', 'onclick', ungroupSelectedItems);
+  on('regroupBtn', 'onclick', regroupSelectedItems);
   on('multiDeleteBtn', 'onclick', () => {
     if (state.selectedIds.length && confirm(`${state.selectedIds.length}個のオブジェクトを撤去しますか？`)) deleteItemsBatch([...state.selectedIds]);
   });
@@ -983,7 +1169,13 @@ export function initUIEvents() {
   on('objListDoneBtn', 'onclick', () => document.getElementById('objectListModal')?.classList.add('hidden'));
   on('objFilterType', 'onchange', renderObjectListModal);
   on('objSearchInput', 'oninput', renderObjectListModal);
+  on('objListDupBtn', 'onclick', duplicateSelectedItems);
   on('objListGroupBtn', 'onclick', () => { groupSelectedItems(); renderObjectListModal(); });
+  on('objListUngroupBtn', 'onclick', () => { ungroupSelectedItems(); renderObjectListModal(); });
+  on('objListRegroupBtn', 'onclick', () => { regroupSelectedItems(); renderObjectListModal(); });
+
+  on('objImageInput', 'onchange', e => { if (e.target.files?.length) addImageObjectsFromFiles(e.target.files); e.target.value = ''; });
+  on('objImageInput2', 'onchange', e => { if (e.target.files?.length) addImageObjectsFromFiles(e.target.files); e.target.value = ''; });
 
   const applyObjListZ = (dir) => {
     if (!state.selectedIds.length) { showToast('順序を変えたいオブジェクトを選択してください'); return; }
@@ -1041,7 +1233,7 @@ export function initUIEvents() {
     }
   });
 
-  // 左端「パスワード」ボタンのモーダル（入室中のエリアに対して誰でも変更可能）
+  // 左端「パスワード」ボタンのモーダル
   on('openMasterAdminBtn', 'onclick', () => {
     const m = state.mapRegistry[state.roomId];
     if (!m) return;
