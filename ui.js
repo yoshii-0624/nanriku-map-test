@@ -1,12 +1,14 @@
 import { SYMBOL_CATS, SYMBOLS, TERRAIN_TYPES, FONT_OPTIONS } from "./symbols.js";
 import {
+  import {
   LAYER_LABELS, RAIL_STYLES, ROAD_PRESETS, SHAPE_TYPES, state, runtime, dom, hooks,
   uid, esc, round1, showToast, isItemSelected, setSelectionIds, selectWithGroupAwareness,
   getGroupBadgeMap, canRegroupSelection, toArraySafe,
   detectRailStyleId, getRailStylePatch, getDefaultTextBoxWidth, getEffectiveTextBoxWidth,
-  isRoomOwner, markRoomUnlocked, normalizeHex, getStationBadges, getItemDisplayTitle
+  isRoomOwner, markRoomUnlocked, normalizeHex, getStationBadges, getItemDisplayTitle,
+  getAllCategories
 } from "./state.js";
-import { mergeOverlappingTerrains } from "./geometry.js";
+import { mergeOverlappingTerrains, createShapePoints } from "./geometry.js";
 import {
   tryOpenRoom, registerMapEntry, deleteMapEntry, migrateMapId, subscribeRoom,
   saveItem, saveItemsBatch, deleteItem, deleteItemsBatch, saveMeta,
@@ -39,6 +41,7 @@ export function pushHistorySnapshot(snapshotStr) {
 }
 
 export function recordHistory() {
+  hooks.maybeRunDailyAutoBackup?.(false);
   if (historyDebounceTimer) {
     clearTimeout(historyDebounceTimer);
     historyDebounceTimer = null;
@@ -506,7 +509,87 @@ function addImageObjectsFromFiles(files) {
   });
 }
 
-// ==================== オブジェクト一覧パネル（右端ドック・直接リネーム・複数G対応） ====================
+// ==================== 複数選択の手動一括種別変換＆分類設定 ====================
+function convertSelectedItemsBatch(nextType, nextCategory = null) {
+  const targets = state.selectedIds.map(id => state.items[id]).filter(Boolean);
+  if (!targets.length) return;
+  recordHistory();
+  const updated = [];
+
+  targets.forEach(orig => {
+    const it = JSON.parse(JSON.stringify(orig));
+    if (nextCategory !== null) it.category = nextCategory.trim();
+
+    if (nextType && nextType !== 'keep' && nextType !== it.type) {
+      const pts = toArraySafe(it.points);
+      const hasLinePts = pts.length >= 2;
+      const hasPolyPts = pts.length >= 3;
+      const origColor = it.fillColor || it.color || '#1e293b';
+      const origWidth = it.width || it.strokeWidth || 4;
+
+      if (nextType === 'rail' && hasLinePts) {
+        it.type = 'rail';
+        it.railStyleId = it.railStyleId || 'solid';
+        it.color = origColor;
+        it.width = Math.min(16, Math.max(1, origWidth));
+        it.jnr = false; it.doubleLine = false; it.tramTriple = false;
+        it.dash = it.dash || '';
+        it.name = it.name || it.category || '路線';
+      } else if (nextType === 'road' && hasLinePts) {
+        it.type = 'road';
+        it.roadType = it.roadType || 'local';
+        it.color = origColor;
+        it.borderColor = it.borderColor || '#475569';
+        it.width = Math.min(20, Math.max(1, origWidth));
+        it.name = it.name || it.category || '道路';
+      } else if (nextType === 'river' && hasLinePts) {
+        it.type = 'river';
+        it.color = origColor;
+        it.width = Math.min(40, Math.max(1, origWidth));
+        it.name = it.name || it.category || '河川';
+      } else if (nextType === 'boundary' && hasLinePts) {
+        it.type = 'boundary';
+        it.color = origColor;
+        it.width = Math.min(12, Math.max(0.5, origWidth));
+        it.dash = it.dash || '';
+        it.name = it.name || it.category || '境界線';
+      } else if (nextType === 'terrain' && hasPolyPts) {
+        it.type = 'terrain';
+        it.terrainType = it.terrainType || 'plain';
+        delete it.rings;
+      } else if (nextType === 'shape' && hasPolyPts) {
+        it.type = 'shape';
+        it.shapeType = it.shapeType || 'free';
+        it.fillColor = it.fillColor || origColor;
+        it.fillOpacity = it.fillOpacity ?? 70;
+        it.color = it.color || origColor;
+        it.strokeWidth = it.strokeWidth ?? 2;
+        it.strokeJoin = it.strokeJoin || 'round';
+      } else if ((nextType === 'station' || nextType === 'text') && (typeof it.x === 'number' || hasLinePts)) {
+        const cx = typeof it.x === 'number' ? it.x : round1(pts.reduce((s, p) => s + p.x, 0) / pts.length);
+        const cy = typeof it.y === 'number' ? it.y : round1(pts.reduce((s, p) => s + p.y, 0) / pts.length);
+        const txt = it.text || it.name || '名称';
+        delete it.points; delete it.rings;
+        it.x = cx; it.y = cy;
+        if (nextType === 'station') {
+          it.type = 'station'; it.name = txt; it.style = it.style || 'circle';
+          it.labelPos = it.labelPos || 'right'; it.major = true; it.color = origColor;
+          it.fontSize = it.fontSize || 11; it.badges = it.badges || [];
+        } else {
+          it.type = 'text'; it.text = txt; it.size = it.size || it.fontSize || 14;
+          it.color = origColor; it.bold = true; it.halo = true;
+        }
+      }
+    }
+    updated.push(it);
+  });
+
+  saveItemsBatch(updated);
+  updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
+  showToast(`${updated.length}個の種別・分類を更新しました`);
+}
+
+// ==================== オブジェクト一覧パネル（右端ドック・分類フォルダ＆複数G対応） ====================
 let objListFolded = false;
 function applyObjectListFold() {
   const drawer = document.getElementById('objectListDrawer');
@@ -515,14 +598,35 @@ function applyObjectListFold() {
   if (arrow) arrow.textContent = objListFolded ? '◀' : '▶';
 }
 
+const collapsedFolders = {};
+
 function renderObjectListModal() {
   const body = document.getElementById('objectListBody');
   if (!body) return;
+
+  // 分類プルダウンを最新化
+  const catSel = document.getElementById('objFilterCat');
+  const prevCat = catSel ? catSel.value : 'all';
+  const cats = getAllCategories();
+  if (catSel) {
+    catSel.innerHTML = `<option value="all">分類: すべて</option><option value="__uncat__">未分類のみ</option>` +
+      cats.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    catSel.value = (prevCat === 'all' || prevCat === '__uncat__' || cats.includes(prevCat)) ? prevCat : 'all';
+  }
+
   const filterType = document.getElementById('objFilterType').value;
+  const filterCat = catSel ? catSel.value : 'all';
   const kw = document.getElementById('objSearchInput').value.trim().toLowerCase();
+
   const list = Object.values(state.items).filter(it => {
     if (filterType !== 'all' && it.type !== filterType) return false;
-    if (kw && !getItemDisplayTitle(it).toLowerCase().includes(kw)) return false;
+    const catKey = (it.category || '').trim() || '__uncat__';
+    if (filterCat !== 'all' && catKey !== filterCat) return false;
+    if (kw) {
+      const title = getItemDisplayTitle(it).toLowerCase();
+      const catStr = (it.category || '').toLowerCase();
+      if (!title.includes(kw) && !catStr.includes(kw)) return false;
+    }
     return true;
   }).sort((a, b) => (b.zIndex || 0) - (a.zIndex || 0));
 
@@ -535,41 +639,92 @@ function renderObjectListModal() {
   body.innerHTML = '';
   if (!list.length) { body.innerHTML = `<div class="text-center text-slate-400 py-8">該当するオブジェクトがありません</div>`; return; }
 
-  const frag = document.createDocumentFragment();
+  // 会社・分類ごとのフォルダにグループ化
+  const folders = {};
   list.forEach(it => {
-    const checked = isItemSelected(it.id);
-    const curName = it.type === 'text' ? (it.text || '') : (it.name || '');
-    const ph = getItemDisplayTitle(it);
-    const gInfo = it.groupId ? gMap[it.groupId] : null;
-    const row = document.createElement('div');
-    row.className = `flex items-center gap-1 px-1.5 py-1 rounded-lg border ${checked ? 'bg-indigo-50 border-indigo-400' : 'bg-white border-slate-200'}`;
-    row.innerHTML = `
-      <input type="checkbox" class="obj-list-cb accent-indigo-600 shrink-0" ${checked ? 'checked' : ''}/>
-      <span class="px-1 py-0.5 rounded bg-slate-100 text-slate-500 text-[9px] font-bold shrink-0">${(LAYER_LABELS[it.type] || it.type).slice(0, 2)}</span>
-      <div class="flex items-center gap-0.5 flex-1 min-w-0 bg-slate-50/70 focus-within:bg-white border border-slate-200 focus-within:border-indigo-400 rounded px-1">
-        <span class="text-[10px] shrink-0 opacity-70" title="タップして名前を変更">✏️</span>
-        <input type="text" class="obj-name-input w-full min-w-0 bg-transparent py-0.5 font-semibold text-slate-800 text-[11px] focus:outline-none" value="${esc(curName)}" placeholder="${esc(ph)}"/>
-      </div>
-      ${gInfo ? `<span class="px-1 py-0.5 rounded ${gInfo.cls} text-[8px] font-bold shrink-0">${gInfo.label}</span>` : ''}
-      <button type="button" class="obj-focus-btn px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-[10px] font-semibold shrink-0">選択</button>`;
+    const key = (it.category || '').trim() || '__uncat__';
+    if (!folders[key]) folders[key] = [];
+    folders[key].push(it);
+  });
+  const folderKeys = Object.keys(folders).sort((a, b) => {
+    if (a === '__uncat__') return 1;
+    if (b === '__uncat__') return -1;
+    return a.localeCompare(b, 'ja');
+  });
 
-    row.querySelector('.obj-list-cb').onchange = () => {
-      state.tool = 'select'; selectWithGroupAwareness(it.id, true);
+  const frag = document.createDocumentFragment();
+  folderKeys.forEach(key => {
+    const members = folders[key];
+    const label = key === '__uncat__' ? '未分類' : key;
+    const isHidden = !!state.hiddenCategories[key];
+    const isCollapsed = !!collapsedFolders[key];
+
+    const header = document.createElement('div');
+    header.className = 'flex items-center justify-between gap-1 px-2 py-1 mt-1 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-700';
+    header.innerHTML = `
+      <button type="button" class="fld-toggle flex items-center gap-1 min-w-0 flex-1 text-left">
+        <span class="text-[9px]">${isCollapsed ? '▶' : '▼'}</span>
+        <span class="truncate">${esc(label)}</span>
+        <span class="text-slate-400 font-normal">(${members.length})</span>
+      </button>
+      <div class="flex items-center gap-1 shrink-0">
+        <button type="button" class="fld-sel px-1.5 py-0.5 rounded bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-[9px] font-bold">まとめて選択</button>
+        <button type="button" class="fld-vis px-1.5 py-0.5 rounded ${isHidden ? 'bg-slate-300 text-slate-600' : 'bg-white border border-slate-300 text-slate-700'} text-[10px]" title="この分類の表示切替">${isHidden ? '🙈' : '👁'}</button>
+      </div>`;
+
+    header.querySelector('.fld-toggle').onclick = () => {
+      collapsedFolders[key] = !collapsedFolders[key];
+      renderObjectListModal();
+    };
+    header.querySelector('.fld-sel').onclick = () => {
+      state.tool = 'select';
+      setSelectionIds(members.map(m => m.id));
       updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
+      showToast(`「${label}」の${members.length}個を選択しました`);
     };
-    row.querySelector('.obj-name-input').onchange = e => {
-      const val = e.target.value, latest = state.items[it.id];
-      if (!latest) return;
-      recordHistory();
-      if (latest.type === 'text') saveItem({ ...latest, text: val });
-      else saveItem({ ...latest, name: val });
-      if (state.selectedId === it.id) renderRightPanel();
+    header.querySelector('.fld-vis').onclick = () => {
+      state.hiddenCategories[key] = !state.hiddenCategories[key];
+      renderAll(); renderObjectListModal();
     };
-    row.querySelector('.obj-focus-btn').onclick = () => {
-      state.tool = 'select'; selectWithGroupAwareness(it.id, false);
-      updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
-    };
-    frag.appendChild(row);
+    frag.appendChild(header);
+
+    if (isCollapsed) return;
+
+    members.forEach(it => {
+      const checked = isItemSelected(it.id);
+      const curName = it.type === 'text' ? (it.text || '') : (it.name || '');
+      const ph = getItemDisplayTitle(it);
+      const gInfo = it.groupId ? gMap[it.groupId] : null;
+      const row = document.createElement('div');
+      row.className = `flex items-center gap-1 px-1.5 py-1 ml-1.5 rounded-lg border ${checked ? 'bg-indigo-50 border-indigo-400' : 'bg-white border-slate-200'} ${isHidden ? 'opacity-50' : ''}`;
+      row.innerHTML = `
+        <input type="checkbox" class="obj-list-cb accent-indigo-600 shrink-0" ${checked ? 'checked' : ''}/>
+        <span class="px-1 py-0.5 rounded bg-slate-100 text-slate-500 text-[9px] font-bold shrink-0">${(LAYER_LABELS[it.type] || it.type).slice(0, 2)}</span>
+        <div class="flex items-center gap-0.5 flex-1 min-w-0 bg-slate-50/70 focus-within:bg-white border border-slate-200 focus-within:border-indigo-400 rounded px-1">
+          <span class="text-[10px] shrink-0 opacity-70" title="タップして名前を変更">✏️</span>
+          <input type="text" class="obj-name-input w-full min-w-0 bg-transparent py-0.5 font-semibold text-slate-800 text-[11px] focus:outline-none" value="${esc(curName)}" placeholder="${esc(ph)}"/>
+        </div>
+        ${gInfo ? `<span class="px-1 py-0.5 rounded ${gInfo.cls} text-[8px] font-bold shrink-0">${gInfo.label}</span>` : ''}
+        <button type="button" class="obj-focus-btn px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-[10px] font-semibold shrink-0">選択</button>`;
+
+      row.querySelector('.obj-list-cb').onchange = () => {
+        state.tool = 'select'; selectWithGroupAwareness(it.id, true);
+        updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
+      };
+      row.querySelector('.obj-name-input').onchange = e => {
+        const val = e.target.value, latest = state.items[it.id];
+        if (!latest) return;
+        recordHistory();
+        if (latest.type === 'text') saveItem({ ...latest, text: val });
+        else saveItem({ ...latest, name: val });
+        if (state.selectedId === it.id) renderRightPanel();
+      };
+      row.querySelector('.obj-focus-btn').onclick = () => {
+        state.tool = 'select'; selectWithGroupAwareness(it.id, false);
+        updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
+      };
+      frag.appendChild(row);
+    });
   });
   body.appendChild(frag);
 }
@@ -875,10 +1030,27 @@ export function renderRightPanel() {
   if (state.tool === 'select' && state.selectedIds.length >= 2) {
     const hasGroup = state.selectedIds.some(id => !!state.items[id]?.groupId);
     const canRegroup = canRegroupSelection();
+    const cats = getAllCategories();
     panel.innerHTML = `
-      <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2">
+      <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2.5">
         <div class="font-bold text-indigo-900">${state.selectedIds.length}個のオブジェクトを選択中</div>
-        <p class="text-[11px] text-slate-600">複数組のグループ作成・再グループ化・コピペ（Ctrl+C/X/V）ができます。</p>
+        <div class="p-2 rounded-lg bg-white border border-indigo-200 space-y-1.5">
+          <div class="text-[11px] font-bold text-slate-700">まとめて種別変換・分類フォルダ設定</div>
+          <select id="pBatchTypeSel" class="w-full px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]">
+            <option value="keep">種別はそのまま</option>
+            <option value="rail">鉄道へ変換（元の色維持）</option>
+            <option value="road">道路へ変換（元の色維持）</option>
+            <option value="river">河川へ変換（元の色維持）</option>
+            <option value="boundary">境界線へ変換（元の色維持）</option>
+            <option value="terrain">地形へ変換</option>
+            <option value="shape">図形へ変換（元の色維持）</option>
+            <option value="station">駅へ変換</option>
+            <option value="text">文字へ変換</option>
+          </select>
+          <input id="pBatchCatInput" list="batchCatList" type="text" placeholder="会社・分類フォルダ名（例: 〇〇電鉄）" class="w-full px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]" />
+          <datalist id="batchCatList">${cats.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+          <button id="pBatchApplyBtn" type="button" class="w-full py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px]">選択中にまとめて適用</button>
+        </div>
         <div class="grid grid-cols-2 gap-1.5">
           <button id="pGroupBtn" class="py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">グループ化</button>
           <button id="pUngroupBtn" class="py-2 rounded-lg ${hasGroup?'bg-amber-500 hover:bg-amber-400 text-white':'bg-slate-200 text-slate-400 pointer-events-none'} font-bold">グループ解除</button>
@@ -890,6 +1062,11 @@ export function renderRightPanel() {
         </button>
         <button id="pMultiDelBtn" class="w-full py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold">選択中を一括撤去</button>
       </div>`;
+    document.getElementById('pBatchApplyBtn').onclick = () => {
+      const nextType = document.getElementById('pBatchTypeSel').value;
+      const catVal = document.getElementById('pBatchCatInput').value;
+      convertSelectedItemsBatch(nextType, catVal.trim() !== '' ? catVal : null);
+    };
     document.getElementById('pGroupBtn').onclick = groupSelectedItems;
     document.getElementById('pUngroupBtn').onclick = ungroupSelectedItems;
     if (canRegroup) document.getElementById('pRegroupBtn').onclick = regroupSelectedItems;
@@ -1200,6 +1377,7 @@ function renderSelectedEditorHTML(it) {
       ${renderLodSelect('s_lod', it.lod||'mid')}`;
   } else if (it.type === 'text') body = renderTextControls('s', it, true);
   else if (it.type === 'shape') body = `
+    ${renderShapeTypeSelect('s_shapeType', it.shapeType || 'rect')}
     <label class="block"><span class="text-slate-500">図形の名前</span><input id="s_name" value="${esc(it.name || '')}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
       <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-700"><input id="s_shp_showLabel" type="checkbox" ${it.showLabel?'checked':''} class="accent-indigo-600"/><span>図形の中央に名前を表示</span></label>
@@ -1260,10 +1438,17 @@ function renderSelectedEditorHTML(it) {
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
 
   return `
+    const cats = getAllCategories();
+  return `
     <div class="flex items-center justify-between pb-1.5 border-b border-slate-200">
       <span class="font-bold text-indigo-700">選択中の編集</span>
       <button id="deselectBtn" class="text-[11px] text-slate-500 hover:text-slate-800">選択解除</button>
     </div>
+    <label class="block">
+      <span class="text-slate-500 text-[11px]">会社・分類フォルダ（任意）</span>
+      <input id="s_category" list="selCatList" value="${esc(it.category || '')}" placeholder="例: JR / 〇〇電鉄 / 高速道路" class="w-full mt-0.5 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]"/>
+      <datalist id="selCatList">${cats.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist>
+    </label>
     ${body}
     ${renderZOrderButtons()}
     <div class="pt-2 border-t border-slate-200 grid grid-cols-2 gap-1.5">
@@ -1286,6 +1471,7 @@ function bindSelectedEditorEvents(it) {
   byId('zForwardBtn').onclick = () => moveZOrder(state.items[it.id], 'forward');
   byId('zBackwardBtn').onclick = () => moveZOrder(state.items[it.id], 'backward');
   byId('zBackBtn').onclick = () => moveZOrder(state.items[it.id], 'back');
+  if (byId('s_category')) byId('s_category').onchange = e => { patch({ category: e.target.value.trim() }); renderObjectListModal(); };
   if (byId('s_lod')) byId('s_lod').onchange = e => patch({ lod: e.target.value });
   bindLineLabelSection('s', it, patch);
 
@@ -1334,6 +1520,33 @@ function bindSelectedEditorEvents(it) {
     }
   } else if (it.type === 'text') bindTextControls('s', state.items[it.id], patch, renderRightPanel);
   else if (it.type === 'shape') {
+    if (byId('s_shapeType')) {
+      byId('s_shapeType').onchange = e => {
+        const nextShape = e.target.value;
+        const cur = state.items[it.id];
+        if (!cur) return;
+        if (nextShape === 'free') {
+          patch({ shapeType: 'free' });
+          return;
+        }
+        const pts = toArraySafe(cur.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
+        let cx = 0, cy = 0, w = cur.sizeW || 100, h = cur.sizeH || 70;
+        if (pts.length >= 2) {
+          const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+          const minX = Math.min(...xs), maxX = Math.max(...xs);
+          const minY = Math.min(...ys), maxY = Math.max(...ys);
+          cx = (minX + maxX) / 2;
+          cy = (minY + maxY) / 2;
+          w = Math.max(20, maxX - minX);
+          h = Math.max(20, maxY - minY);
+        }
+        const { points, curved } = createShapePoints(nextShape, cx, cy, w, h);
+        recordHistory();
+        saveItem({ ...cur, shapeType: nextShape, points, curved });
+        updateSelectionBars(); renderRightPanel();
+        showToast('図形の形を変更しました');
+      };
+    }
     byId('s_name').oninput = e => patch({ name: e.target.value });
     byId('s_shp_showLabel').onchange = e => { const v = e.target.checked; byId('s_shp_lblBox').classList.toggle('hidden', !v); patch({ showLabel: v }); };
     bindRangeNumber('s_shp_labelSize', 8, 48, 1, v => patch({ labelSize: v }), 120);
@@ -1458,6 +1671,7 @@ export function initUIEvents() {
   on('closeObjectListBtn', 'onclick', () => document.getElementById('objectListModal')?.classList.add('hidden'));
   on('objListDoneBtn', 'onclick', () => document.getElementById('objectListModal')?.classList.add('hidden'));
   on('objFilterType', 'onchange', renderObjectListModal);
+  on('objFilterCat', 'onchange', renderObjectListModal);
   on('objSearchInput', 'oninput', renderObjectListModal);
   on('objListDupBtn', 'onclick', duplicateSelectedItems);
   on('objListGroupBtn', 'onclick', () => { groupSelectedItems(); renderObjectListModal(); });
