@@ -44,35 +44,40 @@
 <body class="bg-slate-100 text-slate-800 h-[100dvh] w-screen overflow-hidden flex flex-col">
 
   <!-- ヘッダー -->
-  <header class="h-12 bg-slate-900 text-white px-2.5 sm:px-3 flex items-center justify-between gap-2 shrink-0 z-30 shadow-md">
+  <header class="h-12 bg-slate-900 text-white px-2 sm:px-3 flex items-center justify-between gap-1.5 shrink-0 z-30 shadow-md">
     <div class="flex items-center gap-2 min-w-0">
       <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-emerald-400 flex items-center justify-center font-black text-xs shadow shrink-0">地</div>
-      <div class="leading-tight truncate hidden md:block">
+      <div class="leading-tight truncate hidden lg:block">
         <div class="font-bold text-sm tracking-tight truncate">空想地図 マップル風エディタ</div>
         <div class="text-[10px] text-slate-400">エリア分割・ベジェ曲線・図形・グループ化・リアルタイム共有</div>
       </div>
     </div>
 
-    <div class="flex items-center gap-1.5 bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 min-w-0">
+    <div class="flex items-center gap-1 bg-slate-800 border border-slate-700 rounded-lg px-1.5 sm:px-2 py-1 min-w-0">
       <button id="syncStatusBtn" type="button" class="flex items-center gap-1 shrink-0 p-0.5 rounded hover:bg-slate-700" title="オンライン同期状態">
         <span id="syncDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
       </button>
-      <button id="openMapListBtn" type="button" class="flex items-center gap-1 text-xs font-bold text-white hover:text-indigo-300 truncate max-w-[140px] sm:max-w-[220px]">
+      <button id="openMapListBtn" type="button" class="flex items-center gap-1 text-xs font-bold text-white hover:text-indigo-300 truncate max-w-[105px] sm:max-w-[200px]">
         <span id="currentMapLockBadge" class="hidden text-[10px] shrink-0">🔒</span>
         <span id="currentMapTitle" class="truncate">南陸・メイン</span>
         <svg class="w-3.5 h-3.5 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg>
       </button>
-      <button id="copyRoomUrlBtn" type="button" class="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-[10px] sm:text-[11px] font-semibold shrink-0">URL</button>
+      <button id="copyRoomUrlBtn" type="button" class="px-1.5 sm:px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-[10px] sm:text-[11px] font-semibold shrink-0">URL</button>
     </div>
 
-    <div class="flex items-center gap-1.5 shrink-0">
+    <div class="flex items-center gap-1 shrink-0">
+      <button id="undoBtn" type="button" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 disabled:opacity-40" title="元に戻す (Ctrl+Z)">↩</button>
+      <button id="redoBtn" type="button" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 disabled:opacity-40" title="やり直す (Ctrl+Y)">↪</button>
+      <button id="openSearchBtn" type="button" class="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-200" title="地図内を検索 (Ctrl+F)">
+        <span>🔍</span><span class="hidden sm:inline">検索</span>
+      </button>
       <button id="openObjectListTopBtn" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-200">
         <span>一覧</span>
       </button>
-      <button id="loadSampleBtn" class="hidden lg:inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium">サンプル読込</button>
-      <button id="clearAllTopBtn" class="hidden sm:inline-flex items-center px-2.5 py-1 rounded-lg bg-rose-900/80 hover:bg-rose-800 border border-rose-700 text-rose-100 text-[11px] font-medium">全消去</button>
-      <button id="exportJsonBtn" class="hidden sm:inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium">JSON保存</button>
-      <label class="hidden sm:inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium cursor-pointer">
+      <button id="loadSampleBtn" class="hidden xl:inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium">サンプル読込</button>
+      <button id="clearAllTopBtn" class="hidden md:inline-flex items-center px-2.5 py-1 rounded-lg bg-rose-900/80 hover:bg-rose-800 border border-rose-700 text-rose-100 text-[11px] font-medium">全消去</button>
+      <button id="exportJsonBtn" class="hidden md:inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium" title="JSON保存 (Ctrl+S)">JSON保存</button>
+      <label class="hidden md:inline-flex items-center px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium cursor-pointer">
         JSON復元<input id="importJsonInput" type="file" accept=".json,application/json" class="hidden" />
       </label>
     </div>
@@ -111,7 +116,7 @@
         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 7V5h16v2M12 5v14M9 19h6"/></svg>
         <span class="text-[9px] font-bold">文字</span>
       </button>
-      <button class="tool-btn shrink-0 w-11 h-11 rounded-xl border border-slate-200 bg-white flex flex-col items-center justify-center gap-0.5 text-slate-600 hover:bg-slate-100" data-tool="shape" title="図形（四角・丸・多角形）">
+      <button class="tool-btn shrink-0 w-11 h-11 rounded-xl border border-slate-200 bg-white flex flex-col items-center justify-center gap-0.5 text-slate-600 hover:bg-slate-100" data-tool="shape" title="図形（四角・丸・三日月・多角形）">
         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="10" width="10" height="10" rx="1.5"/><circle cx="15" cy="9" r="5"/></svg>
         <span class="text-[9px] font-bold">図形</span>
       </button>
@@ -175,10 +180,10 @@
           <button id="vModeMoveBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">頂点を移動</button>
           <button id="vModeCurveBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">頂点の傾き</button>
           <button id="vModeShiftBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">全体を移動</button>
-          <button id="vModeAddBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">＋追加</button>
-          <button id="vModeDelBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">−削除</button>
-          <button id="vertexDupBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-bold text-[11px]">複製</button>
-          <div id="vertexSelectedActions" class="hidden flex items-center gap-1 pl-1 border-l border-slate-200 shrink-0">
+          <button id="vModeAddBtn" class="order-4 shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">＋追加</button>
+          <button id="vModeDelBtn" class="order-5 shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">−削除</button>
+          <button id="vertexDupBtn" type="button" class="order-6 shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-bold text-[11px]">複製</button>
+          <div id="vertexSelectedActions" class="order-7 hidden flex items-center gap-1 pl-1 border-l border-slate-200 shrink-0">
             <button id="vToggleSmoothBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold">連動: ON</button>
             <button id="vResetHandleBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold">初期化</button>
             <button id="vDeleteSelectedBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold">頂点削除</button>
@@ -377,6 +382,18 @@
           </section>
         </div>
       </aside>
+    </div>
+  </div>
+
+  <!-- 地図内検索モーダル (Ctrl+F) -->
+  <div id="searchModal" class="hidden fixed inset-0 bg-slate-900/40 backdrop-blur-xs z-50 flex items-start justify-center pt-16 p-3">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[75vh] flex flex-col overflow-hidden border border-slate-200">
+      <div class="p-3 border-b border-slate-200 flex items-center gap-2 bg-slate-50">
+        <span class="text-sm">🔍</span>
+        <input id="mapSearchInput" type="text" placeholder="町名・駅名・路線名・地名・図形名で検索..." class="flex-1 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        <button id="closeSearchModalBtn" type="button" class="w-7 h-7 rounded-lg hover:bg-slate-200 text-slate-500 font-bold text-xs">✕</button>
+      </div>
+      <div id="mapSearchResults" class="flex-1 overflow-y-auto p-2 space-y-1 text-xs"></div>
     </div>
   </div>
 
