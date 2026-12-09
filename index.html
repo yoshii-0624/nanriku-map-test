@@ -49,7 +49,7 @@
       <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-emerald-400 flex items-center justify-center font-black text-xs shadow shrink-0">地</div>
       <div class="leading-tight truncate hidden md:block">
         <div class="font-bold text-sm tracking-tight truncate">空想地図 マップル風エディタ</div>
-        <div class="text-[10px] text-slate-400">エリア分割・ベジェ曲線・グループ化・リアルタイム共有</div>
+        <div class="text-[10px] text-slate-400">エリア分割・ベジェ曲線・図形・グループ化・リアルタイム共有</div>
       </div>
     </div>
 
@@ -111,6 +111,10 @@
         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 7V5h16v2M12 5v14M9 19h6"/></svg>
         <span class="text-[9px] font-bold">文字</span>
       </button>
+      <button class="tool-btn shrink-0 w-11 h-11 rounded-xl border border-slate-200 bg-white flex flex-col items-center justify-center gap-0.5 text-slate-600 hover:bg-slate-100" data-tool="shape" title="図形（四角・丸・多角形）">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="10" width="10" height="10" rx="1.5"/><circle cx="15" cy="9" r="5"/></svg>
+        <span class="text-[9px] font-bold">図形</span>
+      </button>
       <button class="tool-btn shrink-0 w-11 h-11 rounded-xl border border-slate-200 bg-white flex flex-col items-center justify-center gap-0.5 text-slate-600 hover:bg-slate-100" data-tool="boundary" title="境界線・等高線">
         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3"><path d="M3 17C8 7 16 17 21 7"/></svg>
         <span class="text-[9px] font-bold">境界線</span>
@@ -147,6 +151,8 @@
             <g id="layer-baseimage"></g>
             <g id="layer-terrain"></g>
             <g id="layer-river"></g>
+            <g id="layer-image"></g>
+            <g id="layer-shape"></g>
             <g id="layer-boundary"></g>
             <g id="layer-road"></g>
             <g id="layer-rail"></g>
@@ -171,6 +177,7 @@
           <button id="vModeShiftBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">全体を移動</button>
           <button id="vModeAddBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">＋追加</button>
           <button id="vModeDelBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition">−削除</button>
+          <button id="vertexDupBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-bold text-[11px]">複製</button>
           <div id="vertexSelectedActions" class="hidden flex items-center gap-1 pl-1 border-l border-slate-200 shrink-0">
             <button id="vToggleSmoothBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[10px] font-bold">連動: ON</button>
             <button id="vResetHandleBtn" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold">初期化</button>
@@ -178,17 +185,20 @@
           </div>
         </div>
 
-        <div id="pointMoveBar" class="hidden absolute top-2 inset-x-1.5 mx-auto w-fit max-w-[calc(100%-12px)] bg-white/95 backdrop-blur border border-slate-300 px-2.5 py-1 rounded-xl shadow-lg flex items-center gap-2 text-xs z-20 overflow-x-auto">
+        <div id="pointMoveBar" class="hidden absolute top-2 inset-x-1.5 mx-auto w-fit max-w-[calc(100%-12px)] bg-white/95 backdrop-blur border border-slate-300 px-2 py-1 rounded-xl shadow-lg flex items-center gap-1.5 text-xs z-20 overflow-x-auto">
           <button id="pointMoveToggleBtn" type="button" class="shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg font-bold text-[11px] transition">位置固定中（タップで移動ON）</button>
+          <button id="pointDupBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-bold text-[11px]">複製</button>
         </div>
 
         <div id="multiSelectBar" class="hidden absolute top-2 inset-x-1.5 mx-auto w-fit max-w-[calc(100%-12px)] bg-white/95 backdrop-blur border border-indigo-300 px-2 py-1 rounded-xl shadow-lg flex items-center gap-1.5 text-xs z-20 overflow-x-auto">
           <span id="multiSelectCount" class="shrink-0 whitespace-nowrap font-bold text-indigo-700 text-[11px]">2個選択中</span>
           <button id="multiMoveToggleBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition">まとめて移動: OFF</button>
+          <button id="multiDupBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-bold text-[11px]">複製</button>
           <button id="groupBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px]">グループ化</button>
-          <button id="ungroupBtn" type="button" class="hidden shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-white font-bold text-[11px]">グループ解除</button>
+          <button id="ungroupBtn" type="button" class="hidden shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-white font-bold text-[11px]">解除</button>
+          <button id="regroupBtn" type="button" class="hidden shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-[11px]">再グループ</button>
           <button id="multiDeleteBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]">一括撤去</button>
-          <button id="multiClearBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-semibold text-[11px]">解除</button>
+          <button id="multiClearBtn" type="button" class="shrink-0 whitespace-nowrap px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-semibold text-[11px]">選択解除</button>
         </div>
 
         <div id="toast" class="hidden fixed bottom-16 left-1/2 -translate-x-1/2 bg-slate-900/90 text-white text-xs px-4 py-2 rounded-full shadow-lg z-50 pointer-events-none max-w-[90vw] text-center"></div>
@@ -226,10 +236,16 @@
         <div id="panelProps" class="flex-1 overflow-y-auto p-3 space-y-3 text-xs"></div>
 
         <div id="panelLayers" class="hidden flex-1 overflow-y-auto p-3 space-y-4 text-xs">
-          <!-- オブジェクト一覧ボタン -->
-          <button id="openObjectListBtn" type="button" class="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold shadow-xs">
-            オブジェクト一覧（選択・グループ管理）を開く
-          </button>
+          <!-- オブジェクト一覧＆画像オブジェクト追加 -->
+          <div class="space-y-1.5">
+            <button id="openObjectListBtn" type="button" class="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold shadow-xs">
+              オブジェクト一覧（選択・グループ管理）を開く
+            </button>
+            <label class="block w-full text-center py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-xs">
+              ＋ 画像をオブジェクトとして追加
+              <input id="objImageInput2" type="file" accept="image/*,.svg" multiple class="hidden" />
+            </label>
+          </div>
 
           <!-- 画像書き出し -->
           <section class="space-y-2 p-2.5 rounded-xl bg-indigo-50/60 border border-indigo-200">
@@ -440,13 +456,18 @@
       <span id="objListFoldArrow">▶</span>
       <span style="writing-mode:vertical-rl;">一覧</span>
     </button>
-    <div id="objectListDrawer" class="pointer-events-auto bg-white/95 backdrop-blur border-l border-y border-slate-300 shadow-2xl w-[66vw] sm:w-72 max-w-[300px] h-full flex flex-col overflow-hidden text-xs">
-      <div class="px-3 py-2 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
+    <div id="objectListDrawer" class="pointer-events-auto bg-white/95 backdrop-blur border-l border-y border-slate-300 shadow-2xl w-[72vw] sm:w-80 max-w-[330px] h-full flex flex-col overflow-hidden text-xs">
+      <div class="px-3 py-2 border-b border-slate-200 flex items-center justify-between gap-1 bg-slate-50 shrink-0">
         <div class="min-w-0">
           <div class="font-bold text-xs text-slate-800 truncate">オブジェクト一覧</div>
-          <div class="text-[9px] text-slate-500 truncate">名前タップで変更・選択で地図に強調</div>
+          <div class="text-[9px] text-slate-500 truncate">✏️名前タップで変更・複数グループ対応</div>
         </div>
-        <button id="closeObjectListBtn" class="w-6 h-6 rounded-lg hover:bg-slate-200 text-slate-500 font-bold shrink-0">✕</button>
+        <div class="flex items-center gap-1 shrink-0">
+          <label class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer">
+            ＋画像<input id="objImageInput" type="file" accept="image/*,.svg" multiple class="hidden" />
+          </label>
+          <button id="closeObjectListBtn" class="w-6 h-6 rounded-lg hover:bg-slate-200 text-slate-500 font-bold shrink-0">✕</button>
+        </div>
       </div>
       <div class="p-2 border-b border-slate-200 bg-slate-50/70 flex gap-1 shrink-0">
         <select id="objFilterType" class="px-1.5 py-1 border border-slate-300 rounded-lg bg-white text-[10px]">
@@ -456,6 +477,8 @@
           <option value="road">道路</option>
           <option value="symbol">記号</option>
           <option value="text">文字</option>
+          <option value="shape">図形</option>
+          <option value="image">画像</option>
           <option value="boundary">境界線</option>
           <option value="terrain">地形</option>
           <option value="river">河川</option>
@@ -470,10 +493,13 @@
           <button id="objZBackwardBtn" type="button" class="py-1 rounded border border-slate-300 bg-white hover:bg-indigo-50 text-[10px] font-bold">背面へ</button>
           <button id="objZBackBtn" type="button" class="py-1 rounded border border-slate-300 bg-white hover:bg-indigo-50 text-[10px] font-bold">最背面</button>
         </div>
-        <div class="flex items-center justify-between gap-1.5">
+        <div class="flex flex-wrap items-center justify-between gap-1">
           <span id="objListSelInfo" class="text-[10px] font-bold text-indigo-700 truncate">0個選択中</span>
-          <div class="flex gap-1 shrink-0">
-            <button id="objListGroupBtn" type="button" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[10px]">グループ化</button>
+          <div class="flex flex-wrap gap-1 shrink-0">
+            <button id="objListDupBtn" type="button" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px]">複製</button>
+            <button id="objListGroupBtn" type="button" class="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[10px]">グループ</button>
+            <button id="objListUngroupBtn" type="button" class="hidden px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-white font-bold text-[10px]">解除</button>
+            <button id="objListRegroupBtn" type="button" class="hidden px-2 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-[10px]">再グループ</button>
             <button id="objListDoneBtn" type="button" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[10px]">閉じる</button>
           </div>
         </div>
