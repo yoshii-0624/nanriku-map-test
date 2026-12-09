@@ -2,7 +2,7 @@ import { SYMBOL_CATS, SYMBOLS, TERRAIN_TYPES, FONT_OPTIONS } from "./symbols.js"
 import {
   LAYER_LABELS, RAIL_STYLES, ROAD_PRESETS, SHAPE_TYPES, state, runtime, dom, hooks,
   uid, esc, round1, showToast, isItemSelected, setSelectionIds, selectWithGroupAwareness,
-  getGroupBadgeMap, canRegroupSelection,
+  getGroupBadgeMap, canRegroupSelection, toArraySafe,
   detectRailStyleId, getRailStylePatch, getDefaultTextBoxWidth, getEffectiveTextBoxWidth,
   isRoomOwner, markRoomUnlocked, normalizeHex, getStationBadges, getItemDisplayTitle
 } from "./state.js";
@@ -16,6 +16,159 @@ import {
   updateViewport, updateLodVisibility, applyLayerOrder,
   renderAll, renderBaseImages, renderDraftLayer, exportMapImage
 } from "./render.js";
+
+// ==================== 履歴（Undo / Redo） ====================
+const MAX_HISTORY = 40;
+let historyDebounceTimer = null;
+let historyPendingBefore = null;
+
+export function updateHistoryButtons() {
+  const uBtn = document.getElementById('undoBtn');
+  const rBtn = document.getElementById('redoBtn');
+  if (uBtn) uBtn.disabled = state.undoStack.length === 0;
+  if (rBtn) rBtn.disabled = state.redoStack.length === 0;
+}
+
+export function pushHistorySnapshot(snapshotStr) {
+  if (!snapshotStr) return;
+  if (state.undoStack.length && state.undoStack[state.undoStack.length - 1] === snapshotStr) return;
+  state.undoStack.push(snapshotStr);
+  if (state.undoStack.length > MAX_HISTORY) state.undoStack.shift();
+  state.redoStack = [];
+  updateHistoryButtons();
+}
+
+export function recordHistory() {
+  if (historyDebounceTimer) {
+    clearTimeout(historyDebounceTimer);
+    historyDebounceTimer = null;
+    if (historyPendingBefore) {
+      pushHistorySnapshot(historyPendingBefore);
+      historyPendingBefore = null;
+      return;
+    }
+  }
+  pushHistorySnapshot(JSON.stringify(state.items));
+}
+
+function recordHistoryDebounced() {
+  if (!historyPendingBefore) historyPendingBefore = JSON.stringify(state.items);
+  clearTimeout(historyDebounceTimer);
+  historyDebounceTimer = setTimeout(() => {
+    if (historyPendingBefore) {
+      pushHistorySnapshot(historyPendingBefore);
+      historyPendingBefore = null;
+    }
+    historyDebounceTimer = null;
+  }, 600);
+}
+
+function applyHistorySnapshot(snapshotStr) {
+  let nextItems;
+  try { nextItems = JSON.parse(snapshotStr) || {}; } catch (e) { return; }
+  const curItems = state.items;
+  const toDelete = [];
+  const toSave = [];
+
+  for (const id of Object.keys(curItems)) {
+    if (!nextItems[id]) toDelete.push(id);
+  }
+  for (const [id, it] of Object.entries(nextItems)) {
+    if (!curItems[id] || JSON.stringify(curItems[id]) !== JSON.stringify(it)) {
+      toSave.push(it);
+    }
+  }
+
+  if (toDelete.length) deleteItemsBatch(toDelete);
+  if (toSave.length) saveItemsBatch(toSave);
+  setSelectionIds(state.selectedIds.filter(id => !!nextItems[id]));
+  updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
+}
+
+export function undoHistory() {
+  if (historyDebounceTimer && historyPendingBefore) {
+    clearTimeout(historyDebounceTimer);
+    historyDebounceTimer = null;
+    pushHistorySnapshot(historyPendingBefore);
+    historyPendingBefore = null;
+  }
+  if (!state.undoStack.length) { showToast('これ以上戻せません'); return; }
+  const currentSnap = JSON.stringify(state.items);
+  const prevSnap = state.undoStack.pop();
+  state.redoStack.push(currentSnap);
+  if (state.redoStack.length > MAX_HISTORY) state.redoStack.shift();
+  applyHistorySnapshot(prevSnap);
+  updateHistoryButtons();
+  showToast('元に戻しました');
+}
+
+export function redoHistory() {
+  if (!state.redoStack.length) { showToast('これ以上進められません'); return; }
+  const currentSnap = JSON.stringify(state.items);
+  const nextSnap = state.redoStack.pop();
+  state.undoStack.push(currentSnap);
+  if (state.undoStack.length > MAX_HISTORY) state.undoStack.shift();
+  applyHistorySnapshot(nextSnap);
+  updateHistoryButtons();
+  showToast('やり直しました');
+}
+
+// ==================== 地図内検索＆新規マップ起動 ====================
+export function openSearchModal() {
+  const modal = document.getElementById('searchModal');
+  const input = document.getElementById('mapSearchInput');
+  if (!modal || !input) return;
+  modal.classList.remove('hidden');
+  renderSearchResults();
+  setTimeout(() => { input.focus(); input.select(); }, 30);
+}
+
+function renderSearchResults() {
+  const box = document.getElementById('mapSearchResults');
+  const input = document.getElementById('mapSearchInput');
+  if (!box || !input) return;
+  const kw = input.value.trim().toLowerCase();
+  const list = Object.values(state.items).filter(it => {
+    const title = getItemDisplayTitle(it).toLowerCase();
+    const typeLabel = (LAYER_LABELS[it.type] || it.type).toLowerCase();
+    if (!kw) return true;
+    return title.includes(kw) || typeLabel.includes(kw);
+  }).sort((a, b) => getItemDisplayTitle(a).localeCompare(getItemDisplayTitle(b), 'ja'));
+
+  box.innerHTML = '';
+  if (!list.length) {
+    box.innerHTML = `<div class="text-center text-slate-400 py-8">一致するオブジェクトが見つかりません</div>`;
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  list.slice(0, 80).forEach(it => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-indigo-50 hover:border-indigo-300 text-left transition';
+    btn.innerHTML = `
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold shrink-0">${(LAYER_LABELS[it.type] || it.type).slice(0, 3)}</span>
+        <span class="font-semibold text-slate-800 truncate">${esc(getItemDisplayTitle(it))}</span>
+      </div>
+      <span class="text-[10px] font-bold text-indigo-600 shrink-0">移動 →</span>`;
+    btn.onclick = () => {
+      document.getElementById('searchModal')?.classList.add('hidden');
+      hooks.centerOnItem?.(it.id);
+      showToast(`「${getItemDisplayTitle(it)}」へ移動しました`);
+    };
+    frag.appendChild(btn);
+  });
+  box.appendChild(frag);
+}
+
+export function openNewMapModal() {
+  renderMapRegistryList();
+  document.getElementById('mapListModal')?.classList.remove('hidden');
+  setTimeout(() => {
+    const inp = document.getElementById('newMapTitleInput');
+    if (inp) { inp.scrollIntoView({ block: 'center' }); inp.focus(); }
+  }, 50);
+}
 
 // ==================== スマホ下パネル ====================
 export function applyMobilePanelHeight() {
@@ -111,7 +264,11 @@ export function renderMapRegistryList() {
         ${!isCurrent ? '<button class="open-area-btn px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold">開く</button>' : ''}
         ${owner && m.id !== 'nanriku-main' ? '<button class="del-area-btn px-1.5 py-1 rounded-lg text-rose-600 hover:bg-rose-50 text-[10px] font-bold">削除</button>' : ''}
       </div>`;
-    card.querySelectorAll('.open-area-btn').forEach(el => el.onclick = () => { document.getElementById('mapListModal').classList.add('hidden'); tryOpenRoom(m.id); });
+    card.querySelectorAll('.open-area-btn').forEach(el => el.onclick = () => {
+      document.getElementById('mapListModal').classList.add('hidden');
+      state.undoStack = []; state.redoStack = []; updateHistoryButtons();
+      tryOpenRoom(m.id);
+    });
     card.querySelector('.edit-area-btn').onclick = () => openEditMapModal(m);
     card.querySelector('.copy-area-url').onclick = () => copyShareUrl(m.id, m.title || m.id);
     const delBtn = card.querySelector('.del-area-btn');
@@ -125,7 +282,7 @@ function copyShareUrl(roomId, title) {
   navigator.clipboard?.writeText(u.toString()).then(() => showToast(`「${title}」の招待URLをコピーしました`)).catch(() => prompt('このURLを仲間に共有してください：', u.toString()));
 }
 
-// ==================== 選択中バー＆グループ化・再グループ・複製 ====================
+// ==================== 選択中バー＆グループ化・クリップボード・複製 ====================
 export function updateSelectionBars() {
   const vBar = document.getElementById('vertexEditBar');
   const pBar = document.getElementById('pointMoveBar');
@@ -146,25 +303,33 @@ export function updateSelectionBars() {
   }
   mBar.classList.add('hidden');
 
-  const isLineEditable = state.tool === 'select' && sel && Array.isArray(sel.points) && sel.points.length >= 2;
+  const selPts = sel ? toArraySafe(sel.points) : [];
+  const isLineEditable = state.tool === 'select' && sel && selPts.length >= 2;
   if (isLineEditable) {
-    if (!sel.curved && state.vertexMode === 'curve') state.vertexMode = 'move';
+    if (!sel.curved && state.vertexMode === 'curve') state.vertexMode = sel.type === 'shape' ? 'shift' : 'move';
     vBar.classList.remove('hidden');
-    const cls = (active, activeCls) => `shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition ${active ? activeCls : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`;
-    document.getElementById('vModeMoveBtn').className  = cls(state.vertexMode === 'move',   'bg-indigo-600 text-white shadow');
+
+    const isShape = sel.type === 'shape';
+    const cls = (active, activeCls, ord = '') => `${ord} shrink-0 whitespace-nowrap px-2 py-1 rounded-lg font-bold text-[11px] transition ${active ? activeCls : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`;
+
+    const shiftBtn = document.getElementById('vModeShiftBtn');
+    const moveBtn = document.getElementById('vModeMoveBtn');
     const curveBtn = document.getElementById('vModeCurveBtn');
+
+    shiftBtn.textContent = isShape ? '図形の移動' : '全体を移動';
+    shiftBtn.className = cls(state.vertexMode === 'shift', 'bg-sky-600 text-white shadow', isShape ? 'order-1' : 'order-3');
+    moveBtn.className  = cls(state.vertexMode === 'move',  'bg-indigo-600 text-white shadow', isShape ? 'order-2' : 'order-1');
     if (curveBtn) {
       curveBtn.style.display = sel.curved ? '' : 'none';
-      curveBtn.className = cls(state.vertexMode === 'curve', 'bg-orange-500 text-white shadow');
+      curveBtn.className = cls(state.vertexMode === 'curve', 'bg-orange-500 text-white shadow', isShape ? 'order-3' : 'order-2');
     }
-    document.getElementById('vModeShiftBtn').className = cls(state.vertexMode === 'shift',  'bg-sky-600 text-white shadow');
-    document.getElementById('vModeAddBtn').className   = cls(state.vertexMode === 'add',    'bg-emerald-600 text-white shadow');
-    document.getElementById('vModeDelBtn').className   = cls(state.vertexMode === 'delete', 'bg-rose-600 text-white shadow');
+    document.getElementById('vModeAddBtn').className = cls(state.vertexMode === 'add',    'bg-emerald-600 text-white shadow', 'order-4');
+    document.getElementById('vModeDelBtn').className = cls(state.vertexMode === 'delete', 'bg-rose-600 text-white shadow',    'order-5');
 
     const actBox = document.getElementById('vertexSelectedActions');
-    if ((state.vertexMode === 'move' || state.vertexMode === 'curve') && state.selectedVertexIdx !== null && sel.points[state.selectedVertexIdx]) {
+    if ((state.vertexMode === 'move' || state.vertexMode === 'curve') && state.selectedVertexIdx !== null && selPts[state.selectedVertexIdx]) {
       actBox.classList.remove('hidden');
-      const pt = sel.points[state.selectedVertexIdx], isSmooth = pt.smooth !== false, smBtn = document.getElementById('vToggleSmoothBtn');
+      const pt = selPts[state.selectedVertexIdx], isSmooth = pt.smooth !== false, smBtn = document.getElementById('vToggleSmoothBtn');
       const showCurveBtns = state.vertexMode === 'curve' && sel.curved;
       smBtn.style.display = showCurveBtns ? '' : 'none';
       smBtn.textContent = isSmooth ? '連動: ON' : '片側折れ';
@@ -202,6 +367,7 @@ export function closeChoiceModal() {
 
 export function groupSelectedItems() {
   if (state.selectedIds.length < 2) { showToast('2個以上選択してからグループ化してください'); return; }
+  recordHistory();
   const gid = uid('grp');
   const updated = state.selectedIds.map(id => ({ ...state.items[id], groupId: gid }));
   state.lastGroupMembers = [...state.selectedIds];
@@ -213,6 +379,7 @@ export function groupSelectedItems() {
 export function ungroupSelectedItems() {
   const targets = state.selectedIds.map(id => state.items[id]).filter(it => it && it.groupId);
   if (!targets.length) return;
+  recordHistory();
   const gids = [...new Set(targets.map(it => it.groupId))];
   const allMembers = Object.values(state.items).filter(it => gids.includes(it.groupId));
   state.lastGroupMembers = allMembers.map(it => it.id);
@@ -224,6 +391,7 @@ export function ungroupSelectedItems() {
 export function regroupSelectedItems() {
   const alive = (state.lastGroupMembers || []).filter(id => !!state.items[id]);
   if (alive.length < 2) { showToast('再グループ化できる対象がありません'); return; }
+  recordHistory();
   const gid = uid('grp');
   const updated = alive.map(id => ({ ...state.items[id], groupId: gid }));
   setSelectionIds(alive);
@@ -232,22 +400,23 @@ export function regroupSelectedItems() {
   showToast(`${updated.length}個を再グループ化（${badge}）しました`);
 }
 
-export function duplicateSelectedItems() {
-  const targets = state.selectedIds.map(id => state.items[id]).filter(Boolean);
-  if (!targets.length) { showToast('複製するオブジェクトを選択してください'); return; }
-  const offset = Math.max(12, Math.round(28 / state.zoom));
+function buildOffsetClones(sourceItems, offset) {
   const gidMap = {};
-  const clones = targets.map(orig => {
+  return sourceItems.map(orig => {
     const copy = JSON.parse(JSON.stringify(orig));
     copy.id = uid(orig.type.slice(0, 3));
     if (copy.groupId) {
       if (!gidMap[copy.groupId]) gidMap[copy.groupId] = uid('grp');
       copy.groupId = gidMap[copy.groupId];
     }
-    if (Array.isArray(copy.points)) {
-      copy.points = copy.points.map(p => ({ ...p, x: round1(p.x + offset), y: round1(p.y + offset) }));
-      if (Array.isArray(copy.rings)) {
-        copy.rings = copy.rings.map(r => r.map(p => ({ ...p, x: round1(p.x + offset), y: round1(p.y + offset) })));
+    const pts = toArraySafe(copy.points);
+    if (pts.length >= 2) {
+      copy.points = pts.map(p => ({ ...p, x: round1(p.x + offset), y: round1(p.y + offset) }));
+      const rings = toArraySafe(copy.rings).map(toArraySafe).filter(r => r.length >= 3);
+      if (rings.length >= 2) {
+        copy.rings = rings.map(r => r.map(p => ({ ...p, x: round1(p.x + offset), y: round1(p.y + offset) })));
+      } else if (copy.type === 'terrain') {
+        delete copy.rings;
       }
     } else if (typeof copy.x === 'number' && typeof copy.y === 'number') {
       copy.x = round1(copy.x + offset);
@@ -255,11 +424,54 @@ export function duplicateSelectedItems() {
     }
     return copy;
   });
+}
+
+export function duplicateSelectedItems() {
+  const targets = state.selectedIds.map(id => state.items[id]).filter(Boolean);
+  if (!targets.length) { showToast('複製するオブジェクトを選択してください'); return; }
+  recordHistory();
+  const offset = Math.max(12, Math.round(28 / state.zoom));
+  const clones = buildOffsetClones(targets, offset);
   clones.forEach(c => { state.items[c.id] = c; });
   setSelectionIds(clones.map(c => c.id));
   saveItemsBatch(clones);
   updateSelectionBars(); renderRightPanel(); renderObjectListModal();
   showToast(`${clones.length}個を複製しました`);
+}
+
+let clipboardItems = [];
+let pasteCount = 0;
+
+export function copySelectedItems() {
+  const targets = state.selectedIds.map(id => state.items[id]).filter(Boolean);
+  if (!targets.length) return;
+  clipboardItems = targets.map(it => JSON.parse(JSON.stringify(it)));
+  pasteCount = 0;
+  showToast(`${clipboardItems.length}個をコピーしました（Ctrl+Vで貼り付け）`);
+}
+
+export function cutSelectedItems() {
+  const targets = state.selectedIds.map(id => state.items[id]).filter(Boolean);
+  if (!targets.length) return;
+  clipboardItems = targets.map(it => JSON.parse(JSON.stringify(it)));
+  pasteCount = -1; // 最初の貼り付けは元の位置に近くなるよう0オフセット
+  recordHistory();
+  deleteItemsBatch(targets.map(it => it.id));
+  showToast(`${clipboardItems.length}個を切り取りました（Ctrl+Vで貼り付け）`);
+}
+
+export function pasteClipboardItems() {
+  if (!clipboardItems.length) { showToast('コピーされているオブジェクトがありません'); return; }
+  recordHistory();
+  pasteCount += 1;
+  const offset = pasteCount === 0 ? 0 : Math.max(12, Math.round(28 / state.zoom)) * pasteCount;
+  const clones = buildOffsetClones(clipboardItems, offset);
+  clones.forEach(c => { state.items[c.id] = c; });
+  state.tool = 'select';
+  setSelectionIds(clones.map(c => c.id));
+  saveItemsBatch(clones);
+  updateSelectionBars(); renderRightPanel(); renderObjectListModal();
+  showToast(`${clones.length}個を貼り付けました`);
 }
 
 function addImageObjectsFromFiles(files) {
@@ -272,6 +484,7 @@ function addImageObjectsFromFiles(files) {
     reader.onload = () => {
       const imgObj = new Image();
       imgObj.onload = () => {
+        recordHistory();
         const w = imgObj.naturalWidth || 600, h = imgObj.naturalHeight || 400;
         const initScale = w > 500 ? Math.max(15, Math.round((400 / w) * 100)) : 100;
         const item = {
@@ -347,6 +560,7 @@ function renderObjectListModal() {
     row.querySelector('.obj-name-input').onchange = e => {
       const val = e.target.value, latest = state.items[it.id];
       if (!latest) return;
+      recordHistory();
       if (latest.type === 'text') saveItem({ ...latest, text: val });
       else saveItem({ ...latest, name: val });
       if (state.selectedId === it.id) renderRightPanel();
@@ -511,6 +725,7 @@ function moveZOrder(it, dir) {
     .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
   const idx = same.findIndex(x => x.id === it.id);
   if (idx === -1 || same.length < 2) return;
+  recordHistory();
   const [target] = same.splice(idx, 1);
   if (dir === 'front') same.push(target);
   else if (dir === 'back') same.unshift(target);
@@ -661,7 +876,7 @@ export function renderRightPanel() {
     panel.innerHTML = `
       <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2">
         <div class="font-bold text-indigo-900">${state.selectedIds.length}個のオブジェクトを選択中</div>
-        <p class="text-[11px] text-slate-600">複数組のグループ作成・再グループ化・一括複製ができます。</p>
+        <p class="text-[11px] text-slate-600">複数組のグループ作成・再グループ化・コピペ（Ctrl+C/X/V）ができます。</p>
         <div class="grid grid-cols-2 gap-1.5">
           <button id="pGroupBtn" class="py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">グループ化</button>
           <button id="pUngroupBtn" class="py-2 rounded-lg ${hasGroup?'bg-amber-500 hover:bg-amber-400 text-white':'bg-slate-200 text-slate-400 pointer-events-none'} font-bold">グループ解除</button>
@@ -678,7 +893,12 @@ export function renderRightPanel() {
     if (canRegroup) document.getElementById('pRegroupBtn').onclick = regroupSelectedItems;
     document.getElementById('pMultiDupBtn').onclick = duplicateSelectedItems;
     document.getElementById('pMultiMoveBtn').onclick = () => { state.multiMoveUnlocked = !state.multiMoveUnlocked; updateSelectionBars(); renderAll(); renderRightPanel(); };
-    document.getElementById('pMultiDelBtn').onclick = () => { if (confirm(`${state.selectedIds.length}個のオブジェクトを撤去しますか？`)) deleteItemsBatch([...state.selectedIds]); };
+    document.getElementById('pMultiDelBtn').onclick = () => {
+      if (confirm(`${state.selectedIds.length}個のオブジェクトを撤去しますか？`)) {
+        recordHistory();
+        deleteItemsBatch([...state.selectedIds]);
+      }
+    };
     return;
   }
 
@@ -688,11 +908,12 @@ export function renderRightPanel() {
     const canRegroup = canRegroupSelection();
     panel.innerHTML = `
       <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-slate-600">
-        <div class="font-bold text-slate-800">操作ガイド</div>
+        <div class="font-bold text-slate-800">ショートカット・操作ガイド</div>
         <ul class="list-disc pl-4 space-y-1 text-[11px]">
-          <li><b>図形ツール</b>：四角・丸・星・矢印などを配置し、頂点の移動や追加で自由に変形できます</li>
-          <li><b>複数グループ・再グループ</b>：グループごとに色分け番号（G1・G2…）が付き、解除後も再グループ化できます</li>
-          <li><b>複製・画像オブジェクト</b>：選択中の「複製」ボタン（PCはCtrl+D）や、一覧の「＋画像」から画像を配置できます</li>
+          <li><b>コピー・切り取り・貼付</b>：Ctrl+C / Ctrl+X / Ctrl+V（別エリアへの貼付も可）</li>
+          <li><b>元に戻す・やり直す</b>：Ctrl+Z / Ctrl+Y（上部の ↩ / ↪ ボタン）</li>
+          <li><b>検索・保存・新規</b>：Ctrl+F（地図内検索）、Ctrl+S（JSON保存）、Alt+N（新規地図）</li>
+          <li><b>図形ツール</b>：タップで「図形の移動」、2番目の「頂点の移動」で自由に変形できます</li>
         </ul>
         ${canRegroup ? '<button id="guideRegroupBtn" class="w-full py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-[11px]">直前に解除したグループを再グループ化</button>' : ''}
       </div>`;
@@ -863,7 +1084,8 @@ function bindDraftEditorEvents(tool) {
     if (byId('d_fontSize')) byId('d_fontSize').oninput = e => { d.fontSize = +e.target.value; byId('d_fs_v').textContent = d.fontSize; };
   } else if (tool === 'text') bindTextControls('d', d, p => Object.assign(d, p), renderRightPanel);
   else if (tool === 'shape') {
-    byId('d_shapeType').onchange = e => { d.shapeType = e.target.value; d.curved = (d.shapeType === 'circle'); renderRightPanel(); };
+    const curvedShapes = ['circle', 'semicircle', 'crescent', 'heart'];
+    byId('d_shapeType').onchange = e => { d.shapeType = e.target.value; d.curved = curvedShapes.includes(d.shapeType); renderRightPanel(); };
     byId('d_name').oninput = e => d.name = e.target.value;
     bindRangeNumber('d_sizeW', 20, 400, 5, v => d.sizeW = v, 1000);
     bindRangeNumber('d_sizeH', 20, 400, 5, v => d.sizeH = v, 1000);
@@ -1012,11 +1234,15 @@ function renderSelectedEditorHTML(it) {
 }
 
 function bindSelectedEditorEvents(it) {
-  const patch = obj => { saveItem({ ...state.items[it.id], ...obj }); updateSelectionBars(); };
+  const patch = obj => {
+    recordHistoryDebounced();
+    saveItem({ ...state.items[it.id], ...obj });
+    updateSelectionBars();
+  };
   const byId = id => document.getElementById(id);
   byId('deselectBtn').onclick = () => { setSelectionIds([]); updateSelectionBars(); renderAll(); renderRightPanel(); };
   byId('duplicateSelectedBtn').onclick = duplicateSelectedItems;
-  byId('deleteSelectedBtn').onclick = () => deleteItem(it.id);
+  byId('deleteSelectedBtn').onclick = () => { recordHistory(); deleteItem(it.id); };
   byId('zFrontBtn').onclick = () => moveZOrder(state.items[it.id], 'front');
   byId('zForwardBtn').onclick = () => moveZOrder(state.items[it.id], 'forward');
   byId('zBackwardBtn').onclick = () => moveZOrder(state.items[it.id], 'backward');
@@ -1109,6 +1335,13 @@ export function initUIEvents() {
   const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el[ev] = fn; };
   window.addEventListener('resize', applyMobilePanelHeight);
 
+  on('undoBtn', 'onclick', undoHistory);
+  on('redoBtn', 'onclick', redoHistory);
+  on('openSearchBtn', 'onclick', openSearchModal);
+  on('closeSearchModalBtn', 'onclick', () => document.getElementById('searchModal')?.classList.add('hidden'));
+  on('mapSearchInput', 'oninput', renderSearchResults);
+  on('searchModal', 'onclick', e => { if (e.target.id === 'searchModal') e.target.classList.add('hidden'); });
+
   on('syncStatusBtn', 'onclick', () => showToast(state.syncDetail, 4000));
   on('vModeMoveBtn', 'onclick', () => { hooks.setVertexMode('move'); showToast('丸（○）をドラッグして頂点・端点を移動できます'); });
   on('vModeCurveBtn', 'onclick', () => { hooks.setVertexMode('curve'); showToast('オレンジの□で傾き調整（同じ線の別頂点もそのまま連続調整できます）'); });
@@ -1134,18 +1367,29 @@ export function initUIEvents() {
   on('ungroupBtn', 'onclick', ungroupSelectedItems);
   on('regroupBtn', 'onclick', regroupSelectedItems);
   on('multiDeleteBtn', 'onclick', () => {
-    if (state.selectedIds.length && confirm(`${state.selectedIds.length}個のオブジェクトを撤去しますか？`)) deleteItemsBatch([...state.selectedIds]);
+    if (state.selectedIds.length && confirm(`${state.selectedIds.length}個のオブジェクトを撤去しますか？`)) {
+      recordHistory();
+      deleteItemsBatch([...state.selectedIds]);
+    }
   });
   on('multiClearBtn', 'onclick', () => { setSelectionIds([]); updateSelectionBars(); renderAll(); renderRightPanel(); });
 
   on('vToggleSmoothBtn', 'onclick', () => {
     const sel = state.items[state.selectedId]; if (!sel || state.selectedVertexIdx === null) return;
-    const pt = sel.points[state.selectedVertexIdx]; pt.smooth = pt.smooth === false ? true : false;
+    sel.points = toArraySafe(sel.points);
+    const pt = sel.points[state.selectedVertexIdx]; if (!pt) return;
+    recordHistory();
+    pt.smooth = pt.smooth === false ? true : false;
+    if (sel.type === 'terrain' && toArraySafe(sel.rings).length < 2) delete sel.rings;
     saveItem(sel); updateSelectionBars();
   });
   on('vResetHandleBtn', 'onclick', () => {
     const sel = state.items[state.selectedId]; if (!sel || state.selectedVertexIdx === null) return;
-    const pt = sel.points[state.selectedVertexIdx]; delete pt.hIn; delete pt.hOut; pt.smooth = true;
+    sel.points = toArraySafe(sel.points);
+    const pt = sel.points[state.selectedVertexIdx]; if (!pt) return;
+    recordHistory();
+    delete pt.hIn; delete pt.hOut; pt.smooth = true;
+    if (sel.type === 'terrain' && toArraySafe(sel.rings).length < 2) delete sel.rings;
     saveItem(sel); updateSelectionBars();
   });
   on('vDeleteSelectedBtn', 'onclick', () => { if (state.selectedId && state.selectedVertexIdx !== null) hooks.removeVertex(state.selectedId, state.selectedVertexIdx); });
@@ -1190,7 +1434,7 @@ export function initUIEvents() {
   on('expQuality', 'oninput', e => { const el = document.getElementById('expQualityVal'); if (el) el.textContent = e.target.value; });
   on('exportImageBtn', 'onclick', exportMapImage);
 
-  // パネル内の公開・パスワード設定（入室者なら誰でも変更可）
+  // パネル内の公開・パスワード設定
   on('ownerPrivateToggle', 'onchange', e => {
     const entry = state.mapRegistry[state.roomId]; if (!entry) return;
     const isPriv = e.target.checked;
@@ -1208,7 +1452,7 @@ export function initUIEvents() {
     showToast('公開設定とパスワードを保存しました');
   });
 
-  // エリア設定編集モーダル（名前・メモ・ID）
+  // エリア設定編集モーダル
   on('editMapCancelBtn', 'onclick', () => { document.getElementById('editMapModal')?.classList.add('hidden'); state.editingMapId = null; });
   on('editMapSaveBtn', 'onclick', async () => {
     const oldId = state.editingMapId, orig = state.mapRegistry[oldId];
@@ -1265,6 +1509,7 @@ export function initUIEvents() {
     const entry = state.mapRegistry[state.pendingLockRoomId]; if (!entry) return;
     if (document.getElementById('roomLockPwdInput').value === (entry.roomPwd || '')) {
       markRoomUnlocked(entry.id); document.getElementById('roomLockModal').classList.add('hidden'); state.pendingLockRoomId = null;
+      state.undoStack = []; state.redoStack = []; updateHistoryButtons();
       subscribeRoom(entry.id); showToast(`「${entry.title || entry.id}」に入室しました`);
     } else document.getElementById('roomLockError').classList.remove('hidden');
   };
@@ -1286,6 +1531,7 @@ export function initUIEvents() {
     document.getElementById('newMapTitleInput').value = ''; document.getElementById('newMapIdInput').value = ''; document.getElementById('newMapDescInput').value = '';
     document.getElementById('newMapPrivateCheck').checked = false; document.getElementById('newMapPwdInput').value = ''; document.getElementById('newMapPwdInput').classList.add('hidden');
     document.getElementById('mapListModal').classList.add('hidden');
+    state.undoStack = []; state.redoStack = []; updateHistoryButtons();
     subscribeRoom(rawId); showToast(`新エリア「${title}」を作成しました`);
   });
 
@@ -1341,21 +1587,26 @@ export function initUIEvents() {
   on('baseOpacitySlider', 'oninput', e => updateSelBase(i => i.opacity = +e.target.value));
   on('baseSaturateSlider', 'oninput', e => updateSelBase(i => i.saturate = +e.target.value));
 
-  on('loadSampleBtn', 'onclick', loadSample);
-  on('loadSampleBtn2', 'onclick', loadSample);
+  on('loadSampleBtn', 'onclick', () => { recordHistory(); loadSample(); });
+  on('loadSampleBtn2', 'onclick', () => { recordHistory(); loadSample(); });
   on('clearSampleBtn', 'onclick', () => {
     const ids = Object.values(state.items).filter(it => it.sample || it.id.startsWith('smp_')).map(it => it.id);
     if (!ids.length) { showToast('サンプルはありません'); return; }
+    recordHistory();
     deleteItemsBatch(ids); showToast('サンプル消去完了');
   });
   const clearAllHandler = () => {
     const title = state.mapRegistry[state.roomId]?.title || state.roomId;
-    if (confirm(`現在のエリア「${title}」の全オブジェクトのみ消去しますか？`)) { deleteItemsBatch(Object.keys(state.items)); showToast(`「${title}」を全消去しました`); }
+    if (confirm(`現在のエリア「${title}」の全オブジェクトのみ消去しますか？`)) {
+      recordHistory();
+      deleteItemsBatch(Object.keys(state.items));
+      showToast(`「${title}」を全消去しました`);
+    }
   };
   on('clearAllTopBtn', 'onclick', clearAllHandler);
   on('clearAllBtn2', 'onclick', clearAllHandler);
   on('exportJsonBtn', 'onclick', exportJson);
   on('exportJsonBtn2', 'onclick', exportJson);
-  on('importJsonInput', 'onchange', e => { importJsonFile(e.target.files[0]); e.target.value = ''; });
-  on('importJsonInput2', 'onchange', e => { importJsonFile(e.target.files[0]); e.target.value = ''; });
+  on('importJsonInput', 'onchange', e => { recordHistory(); importJsonFile(e.target.files[0]); e.target.value = ''; });
+  on('importJsonInput2', 'onchange', e => { recordHistory(); importJsonFile(e.target.files[0]); e.target.value = ''; });
 }
