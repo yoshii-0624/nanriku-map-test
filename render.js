@@ -63,7 +63,7 @@ export function renderAll() {
   renderBaseImages(); renderLayer('terrain'); renderLayer('river'); renderLayer('image');
   renderLayer('shape'); renderLayer('boundary'); renderRoads(); renderRails();
   renderLayer('station'); renderLayer('symbol'); renderLayer('text');
-  renderDraftLayer(); updateLodVisibility();
+  renderDraftLayer(); updateLodVisibility(); syncBaseObjImages();
 }
 
 function fastUpdateSingleItem(it) {
@@ -530,8 +530,30 @@ export function exportMapImage() {
           }, format === 'jpeg' ? 'image/jpeg' : 'image/png', quality);
         } catch (err) { canvas.width = 0; canvas.height = 0; URL.revokeObjectURL(url); showToast('メモリ不足のため保存できませんでした'); resetBtn(); }
       };
-      img.onerror = () => { URL.revokeObjectURL(url); showToast('画像変換に失敗しました'); resetBtn(); };
+     img.onerror = () => { URL.revokeObjectURL(url); showToast('画像変換に失敗しました'); resetBtn(); };
       img.src = url;
     } catch (e) { showToast('画像書き出しでエラーが発生しました'); resetBtn(); }
   }, 50);
+}
+
+export function syncBaseObjImages() {
+  if (!dom.svgEl) return;
+  const imgLayer = dom.layers?.image || dom.svgEl.querySelector('#layer-image, [data-layer="image"]');
+  const parent = imgLayer?.parentNode;
+  if (!parent) return;
+
+  let baseObjLayer = parent.querySelector('#layer-base-obj');
+  if (!baseObjLayer) {
+    baseObjLayer = createSvg('g', { id: 'layer-base-obj' });
+    parent.insertBefore(baseObjLayer, parent.firstChild);
+  }
+  baseObjLayer.innerHTML = '';
+
+  Object.values(state.items)
+    .filter(it => it.type === 'image' && it.isBase && !isItemHidden(it))
+    .sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0))
+    .forEach(it => {
+      const node = imgLayer.querySelector(`[data-id="${it.id}"], [data-item-id="${it.id}"]`);
+      if (node) baseObjLayer.appendChild(node);
+    });
 }
