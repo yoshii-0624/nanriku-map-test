@@ -494,7 +494,7 @@ function addImageObjectsFromFiles(files) {
           name: file.name.replace(/\.[^.]+$/, '') || '画像',
           dataUrl: reader.result,
           x: round1(centerX + idx * 24), y: round1(centerY + idx * 24),
-          w, h, scale: initScale, opacity: 100, saturate: 100, rotate: 0, lod: 'wide'
+          w, h, scale: initScale, opacity: 100, saturate: 100, rotate: 0, lod: 'wide', isBase: false
         };
         saveItem(item);
         state.tool = 'select';
@@ -1007,7 +1007,7 @@ function bindTextControls(prefix, obj, onPatch, onRerender) {
   byId(`${prefix}_fontId`).onchange = e => onPatch({ fontId: e.target.value });
   bindColorControl(`${prefix}_color`, c => onPatch({ color: c }));
   bindRangeNumber(`${prefix}_size`, 6, 160, 1, v => onPatch({ size: v }), 300);
- 　byId(`${prefix}_bold`).onclick = () => { onPatch({ bold: !obj.bold }); onRerender(); };
+  byId(`${prefix}_bold`).onclick = () => { onPatch({ bold: !obj.bold }); onRerender(); };
   byId(`${prefix}_italic`).onclick = () => { onPatch({ italic: !obj.italic }); onRerender(); };
   byId(`${prefix}_vertical`).onclick = () => { onPatch({ vertical: !obj.vertical }); onRerender(); };
   byId(`${prefix}_halo`).onclick = () => { onPatch({ halo: obj.halo === false }); onRerender(); };
@@ -1026,6 +1026,73 @@ function bindTextControls(prefix, obj, onPatch, onRerender) {
 // ==================== 右（スマホ下）プロパティパネル ====================
 export function renderRightPanel() {
   const panel = document.getElementById('panelProps');
+  if (!panel) return;
+  if (state.tool === 'image') {
+    const imgs = Object.values(state.items)
+      .filter(it => it.type === 'image')
+      .sort((a, b) => (b.isBase ? 1 : 0) - (a.isBase ? 1 : 0) || (b.zIndex || 0) - (a.zIndex || 0));
+
+    panel.innerHTML = `
+      <div class="space-y-3">
+        <div class="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+          <div class="font-bold text-emerald-900">画像挿入・下地管理</div>
+          <label for="objImageInput2" class="block w-full text-center py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer shadow-xs">
+            ＋ 画像を追加する
+          </label>
+          <p class="text-[10px] text-emerald-800 leading-relaxed">
+            追加した画像の「下地」チェックをONにすると、地形や線路より下側（最背面）に移動します。
+          </p>
+        </div>
+
+        <div class="space-y-1.5">
+          <div class="text-[11px] font-bold text-slate-600">配置済みの画像・下地（${imgs.length}枚）</div>
+          ${imgs.length ? imgs.map(it => `
+            <div class="p-2 rounded-lg border ${it.isBase ? 'bg-amber-50/70 border-amber-300' : 'bg-white border-slate-200'} space-y-1.5">
+              <div class="flex items-center justify-between gap-1">
+                <span class="font-bold text-slate-800 truncate flex-1">${esc(it.name || '画像')}</span>
+                <button type="button" class="img-sel-btn px-2 py-0.5 rounded bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-[10px] font-bold shrink-0" data-id="${it.id}">編集</button>
+                <button type="button" class="img-del-btn px-1.5 py-0.5 rounded text-rose-600 hover:bg-rose-50 text-[10px] font-bold shrink-0" data-id="${it.id}">削除</button>
+              </div>
+              <label class="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold ${it.isBase ? 'text-amber-900' : 'text-slate-600'}">
+                <input type="checkbox" class="img-base-cb accent-amber-600" data-id="${it.id}" ${it.isBase ? 'checked' : ''} />
+                <span>下地にする（一番下に配置）</span>
+              </label>
+            </div>
+          `).join('') : '<div class="text-center text-slate-400 py-4 text-[11px]">まだ画像がありません</div>'}
+        </div>
+      </div>`;
+
+    panel.querySelectorAll('.img-base-cb').forEach(cb => {
+      cb.onchange = e => {
+        const target = state.items[cb.dataset.id];
+        if (!target) return;
+        recordHistory();
+        saveItem({ ...target, isBase: e.target.checked });
+        renderAll();
+        renderRightPanel();
+        showToast(e.target.checked ? '下地（最背面）へ移動しました' : '通常の画像レイヤーに戻しました');
+      };
+    });
+    panel.querySelectorAll('.img-sel-btn').forEach(b => {
+      b.onclick = () => {
+        state.tool = 'select';
+        setSelectionIds([b.dataset.id]);
+        updateSelectionBars(); renderAll(); renderRightPanel();
+      };
+    });
+    panel.querySelectorAll('.img-del-btn').forEach(b => {
+      b.onclick = () => {
+        const target = state.items[b.dataset.id];
+        if (target && confirm(`「${target.name || '画像'}」を削除しますか？`)) {
+          recordHistory();
+          deleteItem(target.id);
+          renderRightPanel();
+        }
+      };
+    });
+    return;
+  }
+
   if (state.tool === 'select' && state.selectedIds.length >= 2) {
     const hasGroup = state.selectedIds.some(id => !!state.items[id]?.groupId);
     const canRegroup = canRegroupSelection();
@@ -1398,6 +1465,10 @@ function renderSelectedEditorHTML(it) {
     ${renderLodSelect('s_lod', it.lod || 'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線（ベジェ）</span></label>`;
   else if (it.type === 'image') body = `
+    <label class="flex items-center gap-2 p-2 rounded-lg ${it.isBase ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-slate-50 border-slate-200 text-slate-700'} border cursor-pointer font-bold">
+      <input id="s_isBase" type="checkbox" ${it.isBase ? 'checked' : ''} class="accent-amber-600"/>
+      <span>下地にする（地形・線路より下側に移動）</span>
+    </label>
     <label class="block"><span class="text-slate-500">画像名</span><input id="s_name" value="${esc(it.name || '画像')}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderRangeNumber('s_imgScale', '拡大・縮小', it.scale ?? 100, 5, 500, 1, '%', 1000)}
     <div class="flex gap-1">
@@ -1557,6 +1628,15 @@ function bindSelectedEditorEvents(it) {
     byId('s_dash').onchange = e => patch({ dash: e.target.value });
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
   } else if (it.type === 'image') {
+    if (byId('s_isBase')) {
+      byId('s_isBase').onchange = e => {
+        recordHistory();
+        saveItem({ ...state.items[it.id], isBase: e.target.checked });
+        renderAll();
+        renderRightPanel();
+        showToast(e.target.checked ? '下地（最背面）へ移動しました' : '通常の画像レイヤーに戻しました');
+      };
+    }
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindRangeNumber('s_imgScale', 5, 500, 1, v => patch({ scale: v }), 1000);
     byId('s_imgScaleMinus').onclick = () => { const v = Math.max(5, (state.items[it.id].scale ?? 100) - 10); patch({ scale: v }); renderRightPanel(); };
@@ -1793,7 +1873,13 @@ export function initUIEvents() {
     subscribeRoom(rawId); showToast(`新エリア「${title}」を作成しました`);
   });
 
-  document.querySelectorAll('.tool-btn').forEach(b => b.onclick = () => hooks.setTool(b.dataset.tool));
+  document.querySelectorAll('.tool-btn').forEach(b => b.onclick = () => {
+    hooks.setTool(b.dataset.tool);
+    if (b.dataset.tool === 'image') {
+      document.getElementById('tabPropsBtn')?.click();
+      if (window.innerWidth < 768) openMobilePanel();
+    }
+  });
   on('undoVertexBtn', 'onclick', () => { state.drawingPoints.pop(); updateDrawingBanner(); renderDraftLayer(); });
   on('finishDrawBtn', 'onclick', () => hooks.finishDrawing());
   on('cancelDrawBtn', 'onclick', () => hooks.cancelDrawing());
