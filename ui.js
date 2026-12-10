@@ -1027,10 +1027,11 @@ function bindTextControls(prefix, obj, onPatch, onRerender) {
 export function renderRightPanel() {
   const panel = document.getElementById('panelProps');
   if (!panel) return;
-  if (state.tool === 'image') {
+   if (state.tool === 'image') {
     const imgs = Object.values(state.items)
       .filter(it => it.type === 'image')
       .sort((a, b) => (b.isBase ? 1 : 0) - (a.isBase ? 1 : 0) || (b.zIndex || 0) - (a.zIndex || 0));
+    const legacyBases = state.baseImages || [];
 
     panel.innerHTML = `
       <div class="space-y-3">
@@ -1058,8 +1059,28 @@ export function renderRightPanel() {
                 <span>下地にする（一番下に配置）</span>
               </label>
             </div>
-          `).join('') : '<div class="text-center text-slate-400 py-4 text-[11px]">まだ画像がありません</div>'}
+          `).join('') : '<div class="text-center text-slate-400 py-3 text-[11px]">まだ画像がありません</div>'}
         </div>
+
+        ${legacyBases.length ? `
+          <div class="space-y-1.5 pt-2 border-t border-slate-200">
+            <div class="text-[11px] font-bold text-amber-800">アプデ前の下地（${legacyBases.length}枚）</div>
+            ${legacyBases.map((b, idx) => `
+              <div class="p-2 rounded-lg border border-amber-300 bg-amber-50/60 space-y-1.5">
+                <div class="flex items-center justify-between gap-1">
+                  <label class="flex items-center gap-1.5 min-w-0 flex-1 cursor-pointer">
+                    <input type="checkbox" class="legacy-base-vis accent-amber-600" data-idx="${idx}" ${b.visible !== false ? 'checked' : ''} />
+                    <span class="font-bold text-slate-800 truncate">${esc(b.name || '旧下地')}</span>
+                  </label>
+                  <button type="button" class="legacy-base-del px-1.5 py-0.5 rounded text-rose-600 hover:bg-rose-50 text-[10px] font-bold shrink-0" data-idx="${idx}">削除</button>
+                </div>
+                <button type="button" class="legacy-base-migrate w-full py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-bold" data-idx="${idx}">
+                  ↑ 新しい下地欄へ移動する
+                </button>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
       </div>`;
 
     panel.querySelectorAll('.img-base-cb').forEach(cb => {
@@ -1090,8 +1111,50 @@ export function renderRightPanel() {
         }
       };
     });
+    panel.querySelectorAll('.legacy-base-vis').forEach(cb => {
+      cb.onchange = e => {
+        const b = state.baseImages[+cb.dataset.idx];
+        if (!b) return;
+        b.visible = e.target.checked;
+        renderBaseImages(); renderBaseImageList(); saveMeta();
+      };
+    });
+    panel.querySelectorAll('.legacy-base-del').forEach(btn => {
+      btn.onclick = () => {
+        const idx = +btn.dataset.idx, b = state.baseImages[idx];
+        if (!b || !confirm(`旧下地「${b.name || '下地'}」を削除しますか？`)) return;
+        state.baseImages.splice(idx, 1);
+        if (state.selectedBaseId === b.id) state.selectedBaseId = state.baseImages[0]?.id || null;
+        renderBaseImages(); renderBaseImageList(); syncBaseEditorInputs(); saveMeta(); renderRightPanel();
+        showToast('旧下地を削除しました');
+      };
+    });
+    panel.querySelectorAll('.legacy-base-migrate').forEach(btn => {
+      btn.onclick = () => {
+        const idx = +btn.dataset.idx, b = state.baseImages[idx];
+        if (!b) return;
+        recordHistory();
+        const w = b.w || 1000, h = b.h || 700, sc = b.scale ?? 100;
+        const item = {
+          id: uid('img'), type: 'image',
+          name: b.name || '下地',
+          dataUrl: b.dataUrl,
+          x: round1((b.x || 0) + (w * sc / 100) / 2),
+          y: round1((b.y || 0) + (h * sc / 100) / 2),
+          w, h, scale: sc, opacity: b.opacity ?? 80, saturate: b.saturate ?? 100,
+          rotate: 0, lod: 'wide', isBase: true
+        };
+        saveItem(item);
+        state.baseImages.splice(idx, 1);
+        if (state.selectedBaseId === b.id) state.selectedBaseId = state.baseImages[0]?.id || null;
+        renderBaseImages(); renderBaseImageList(); syncBaseEditorInputs(); saveMeta();
+        renderAll(); renderRightPanel(); renderObjectListModal();
+        showToast(`「${item.name}」を新しい下地欄へ移動しました`);
+      };
+    });
     return;
   }
+
 
   if (state.tool === 'select' && state.selectedIds.length >= 2) {
     const hasGroup = state.selectedIds.some(id => !!state.items[id]?.groupId);
