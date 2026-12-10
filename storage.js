@@ -1,10 +1,14 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {
+  getAuth, signInAnonymously, GoogleAuthProvider,
+  signInWithPopup, signInWithRedirect, getRedirectResult,
+  signOut, onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, collection, doc, setDoc, deleteDoc, getDocs, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {
   CUSTOM_FIREBASE_CONFIG, DEFAULT_LAYER_ORDER, state, hooks,
   showToast, setSyncStatus, touchRecentRoom, normalizeLayerOrder,
-  setSelectionIds, canEnterRoom, markRoomUnlocked
+  setSelectionIds, canEnterRoom, markRoomUnlocked, isGoogleLoggedIn
 } from "./state.js";
 
 let db = null, auth = null, fbOnline = false;
@@ -14,7 +18,14 @@ const localKey = (rid = state.roomId) => `fantasymap_v9_${rid}`;
 const registryLocalKey = 'fantasymap_v9_registry';
 
 export function saveLocal() {
-  try { localStorage.setItem(localKey(), JSON.stringify({ items: state.items, baseImages: state.baseImages, layerOrder: state.layerOrder })); } catch (e) {}
+  try {
+    localStorage.setItem(localKey(), JSON.stringify({
+      items: state.items,
+      baseImages: state.baseImages,
+      layerOrder: state.layerOrder,
+      metersPerPx: state.metersPerPx || 1
+    }));
+  } catch (e) {}
 }
 
 export function loadLocal() {
@@ -24,11 +35,71 @@ export function loadLocal() {
     if (data.items) state.items = data.items;
     if (Array.isArray(data.baseImages)) state.baseImages = data.baseImages;
     if (Array.isArray(data.layerOrder)) state.layerOrder = normalizeLayerOrder(data.layerOrder);
+    if (typeof data.metersPerPx === 'number' && isFinite(data.metersPerPx) && data.metersPerPx > 0) {
+      state.metersPerPx = data.metersPerPx;
+    }
   } catch (e) {}
 }
 
 function saveRegistryLocal() { try { localStorage.setItem(registryLocalKey, JSON.stringify(state.mapRegistry)); } catch (e) {} }
 function loadRegistryLocal() { try { const raw = localStorage.getItem(registryLocalKey); if (raw) state.mapRegistry = { ...state.mapRegistry, ...JSON.parse(raw) }; } catch (e) {} }
+
+function applyAuthUser(user) {
+  if (user) {
+    state.myUid = user.uid;
+    state.authUser = {
+      uid: user.uid,
+      email: user.email || '',
+      displayName: user.displayName || '',
+      photoURL: user.photoURL || '',
+      isAnonymous: !!user.isAnonymous
+    };
+  } else {
+    state.authUser = null;
+    state.myUid = state.localUid;
+  }
+  hooks.updateAuthUI?.();
+  hooks.updateCurrentMapHeader?.();
+  hooks.renderMapRegistryList?.();
+  hooks.renderScaleControlsUI?.();
+}
+
+export async function signInWithGoogle() {
+  if (!auth) { showToast('Firebase接続後にログインしてください'); return; }
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    if (cred?.user) {
+      applyAuthUser(cred.user);
+      showToast(`${cred.user.displayName || cred.user.email} でログインしました`);
+    }
+  } catch (err) {
+    const code = err?.code || '';
+    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+      showToast('Googleログイン画面へ移動します...');
+      try { await signInWithRedirect(auth, provider); } catch (e2) { showToast('Googleログインに失敗しました'); }
+    } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      // ユーザーによるキャンセル
+    } else if (code === 'auth/unauthorized-domain') {
+      showToast('Firebase設定の「承認済みドメイン」にこのURLを追加してください', 5000);
+    } else {
+      showToast(`ログインエラー: ${code || err?.message || 'unknown'}`, 4500);
+    }
+  }
+}
+
+export async function signOutGoogle() {
+  if (!auth) return;
+  try {
+    await signOut(auth);
+    const cred = await signInAnonymously(auth);
+    applyAuthUser(cred?.user || null);
+    showToast('ログアウトしました（匿名モードに切替）');
+  } catch (err) {
+    showToast('ログアウトに失敗しました');
+  }
+}
 
 export async function initFirebase() {
   loadRegistryLocal();
@@ -36,8 +107,35 @@ export async function initFirebase() {
   try {
     const app = initializeApp(CUSTOM_FIREBASE_CONFIG);
     auth = getAuth(app); db = getFirestore(app);
-    const cred = await signInAnonymously(auth);
-    if (cred?.user?.uid) state.myUid = cred.user.uid;
+
+    // モバイル等のリダイレクトログイン完了を受け取る
+    try {
+      const redir = await getRedirectResult(auth);
+      if (redir?.user) {
+        applyAuthUser(redir.user);
+        showToast(`${redir.user.displayName || redir.user.email} でログインしました`);
+      }
+    } catch (e) {}
+
+    // すでにGoogleログイン済みセッションがあるか待ってから、未認証なら匿名ログイン
+    await new Promise(resolve => {
+      let resolved = false;
+      onAuthStateChanged(auth, async user => {
+        if (user) {
+          applyAuthUser(user);
+          if (!resolved) { resolved = true; resolve(); }
+        } else {
+          try {
+            const cred = await signInAnonymously(auth);
+            applyAuthUser(cred?.user || null);
+          } catch (e) {
+            applyAuthUser(null);
+          }
+          if (!resolved) { resolved = true; resolve(); }
+        }
+      });
+    });
+
     fbOnline = true;
     setSyncStatus('bg-emerald-400', `オンライン同期中（エリアID: ${state.roomId}）`);
     subscribeRegistry(); tryOpenRoom(state.roomId);
@@ -110,14 +208,23 @@ export function subscribeRoom(roomId) {
   if (unsubMeta) unsubMeta();
   state.roomId = roomId; touchRecentRoom(roomId);
   state.items = {}; state.baseImages = []; state.layerOrder = [...DEFAULT_LAYER_ORDER];
+  state.metersPerPx = 1;
   setSelectionIds([]); state.selectedBaseId = null;
   if (state.drawingPoints.length) hooks.cancelDrawing();
-  if (!state.mapRegistry[roomId]) registerMapEntry({ id: roomId, title: roomId, desc: '', createdAt: Date.now(), isPrivate: false, roomPwd: '', ownerUid: state.myUid });
+  if (!state.mapRegistry[roomId]) {
+    registerMapEntry({
+      id: roomId, title: roomId, desc: '', createdAt: Date.now(),
+      isPrivate: false, roomPwd: '', ownerUid: state.myUid,
+      ...(isGoogleLoggedIn() ? { ownerEmail: state.authUser.email, ownerName: state.authUser.displayName } : {})
+    });
+  }
   hooks.updateCurrentMapHeader(); hooks.updateSelectionBars();
+  hooks.renderScaleHud?.(); hooks.renderScaleControlsUI?.();
 
   if (!fbOnline || !db) {
     loadLocal(); hooks.applyLayerOrder(); hooks.renderLayerOrderUI();
     hooks.renderAll(); hooks.renderBaseImageList(); hooks.renderRightPanel();
+    hooks.renderScaleHud?.(); hooks.renderScaleControlsUI?.();
     return;
   }
 
@@ -136,8 +243,12 @@ export function subscribeRoom(roomId) {
       const d = snap.data();
       if (Array.isArray(d.baseImages)) state.baseImages = d.baseImages;
       if (Array.isArray(d.layerOrder)) state.layerOrder = normalizeLayerOrder(d.layerOrder);
-    } else { state.baseImages = []; state.layerOrder = [...DEFAULT_LAYER_ORDER]; }
+      state.metersPerPx = (typeof d.metersPerPx === 'number' && isFinite(d.metersPerPx) && d.metersPerPx > 0) ? d.metersPerPx : 1;
+    } else { state.baseImages = []; state.layerOrder = [...DEFAULT_LAYER_ORDER]; state.metersPerPx = 1; }
+    saveLocal();
     hooks.applyLayerOrder(); hooks.renderLayerOrderUI(); hooks.renderBaseImages(); hooks.renderBaseImageList();
+    hooks.renderAll?.();
+    hooks.renderScaleHud?.(); hooks.renderScaleControlsUI?.();
   });
 }
 
@@ -168,7 +279,13 @@ export async function deleteItemsBatch(ids) {
 
 export function saveMeta() {
   saveLocal();
-  if (fbOnline && db) setDoc(doc(db, 'rooms', state.roomId, 'meta', 'config'), { baseImages: state.baseImages, layerOrder: state.layerOrder }, { merge: true }).catch(() => {});
+  if (fbOnline && db) {
+    setDoc(
+      doc(db, 'rooms', state.roomId, 'meta', 'config'),
+      { baseImages: state.baseImages, layerOrder: state.layerOrder, metersPerPx: state.metersPerPx || 1 },
+      { merge: true }
+    ).catch(() => {});
+  }
 }
 
 export function loadSample() {
@@ -186,7 +303,13 @@ export function loadSample() {
 
 export function exportJson() {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify({ roomId: state.roomId, items: state.items, baseImages: state.baseImages, layerOrder: state.layerOrder }, null, 2)], { type: 'application/json' }));
+  a.href = URL.createObjectURL(new Blob([JSON.stringify({
+    roomId: state.roomId,
+    items: state.items,
+    baseImages: state.baseImages,
+    layerOrder: state.layerOrder,
+    metersPerPx: state.metersPerPx || 1
+  }, null, 2)], { type: 'application/json' }));
   a.download = `${state.roomId}_backup.json`; a.click();
 }
 
@@ -199,7 +322,11 @@ export function importJsonFile(file) {
       if (data.items) Object.values(data.items).forEach(saveItem);
       if (Array.isArray(data.baseImages)) state.baseImages = data.baseImages;
       if (Array.isArray(data.layerOrder)) state.layerOrder = normalizeLayerOrder(data.layerOrder);
+      if (typeof data.metersPerPx === 'number' && isFinite(data.metersPerPx) && data.metersPerPx > 0) {
+        state.metersPerPx = data.metersPerPx;
+      }
       saveMeta(); hooks.applyLayerOrder(); hooks.renderLayerOrderUI(); hooks.renderBaseImages(); hooks.renderBaseImageList();
+      hooks.renderScaleHud?.(); hooks.renderScaleControlsUI?.();
       showToast('復元しました');
     } catch (e) { showToast('読み込み失敗'); }
   };
