@@ -2,7 +2,8 @@ import { SYMBOLS, TERRAIN_TYPES, getFontFamily } from "./symbols.js";
 import {
   MAPPLE_BG, svgNS, state, runtime, dom,
   createSvg, showToast, isItemSelected, isLodVisible, isPolygonType, toArraySafe,
-  normalizeLayerOrder, getStationBadges, getEffectiveTextBoxWidth, isItemHidden
+  normalizeLayerOrder, getStationBadges, getEffectiveTextBoxWidth, isItemHidden,
+  round1, formatMeters, pickNiceScaleMeters
 } from "./state.js";
 import { buildPathD, getEffectiveHandles, findNearestOnItem } from "./geometry.js";
 
@@ -11,6 +12,7 @@ export function updateViewport() {
   const zLbl = document.getElementById('zoomLabel');
   if (zLbl) zLbl.textContent = `${Math.round(state.zoom * 100)}%`;
   updateLodVisibility();
+  renderScaleHud();
 }
 
 export function updateLodVisibility() {
@@ -63,7 +65,7 @@ export function renderAll() {
   renderBaseImages(); renderLayer('terrain'); renderLayer('river'); renderLayer('image');
   renderLayer('shape'); renderLayer('boundary'); renderRoads(); renderRails();
   renderLayer('station'); renderLayer('symbol'); renderLayer('text');
-  renderDraftLayer(); updateLodVisibility(); syncBaseObjImages();
+  renderDraftLayer(); updateLodVisibility(); syncBaseObjImages(); renderScaleHud();
 }
 
 function fastUpdateSingleItem(it) {
@@ -89,7 +91,7 @@ function fastUpdateSingleItem(it) {
       updateSelectedVertexHandlesFast(it, runtime.draggingHandle.index);
     }
   } else if (typeof it.x === 'number' && typeof it.y === 'number') {
-    const extra = (it.type === 'text' || it.type === 'image') ? ` rotate(${it.rotate || 0})` : '';
+    const extra = (it.type === 'text' || it.type === 'image' || it.isScaleBar) ? ` rotate(${it.rotate || 0})` : '';
     document.querySelectorAll(`[data-point-id="${it.id}"]`).forEach(el => el.setAttribute('transform', `translate(${it.x}, ${it.y})${extra}`));
     updateSnapCircleFast();
   }
@@ -269,9 +271,15 @@ export function renderLayer(type) {
         const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
         const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
         const useHalo = it.halo !== false && (it.haloWidth ?? 3) > 0;
-          const haloStyle = useHalo ? `paint-order:stroke fill;stroke:${it.haloColor || '#ffffff'};stroke-width:${it.haloWidth ?? 3}px;stroke-linejoin:round;stroke-linecap:round;` : '';
-          const tx = createSvg('text', { x: cfg.x, y: cfg.y, 'text-anchor': cfg.anchor, 'dominant-baseline': cfg.base, 'font-size': fs, 'font-weight': fw, fill: col, style: `font-family:${ff};${haloStyle}` });
-          tx.textContent = it.name; sg.appendChild(tx);
+        const haloStyle = useHalo ? `paint-order:stroke fill;stroke:${it.haloColor || '#ffffff'};stroke-width:${it.haloWidth ?? 3}px;stroke-linejoin:round;stroke-linecap:round;` : '';
+        const tx = createSvg('text', {
+          'data-terrain-label': it.id,
+          x: cx, y: cy, 'text-anchor': 'middle', 'dominant-baseline': 'central',
+          'font-size': it.labelSize || 12, 'font-weight': 700,
+          fill: it.labelColor || '#1e293b',
+          style: `font-family:"hiragino-kaku-gothic-pron","Noto Sans JP",sans-serif;pointer-events:none;${haloStyle}`
+        });
+        tx.textContent = it.name; sg.appendChild(tx);
       }
       g.appendChild(sg);
     } else if (type === 'river') {
@@ -336,6 +344,32 @@ export function renderLayer(type) {
       sg.appendChild(createSvg('circle', { cx:0, cy:0, r: Math.max(16, fs * 1.4), fill:'transparent' }));
       g.appendChild(sg);
     } else if (type === 'symbol') {
+      if (it.isScaleBar) {
+        const mpp = Number(state.metersPerPx) || 1;
+        const sbMeters = Math.max(0.5, Number(it.scaleMeters) || 100);
+        const sbGroup = createSvg('g', {
+          transform: `translate(${it.x || 0}, ${it.y || 0}) rotate(${it.rotate || 0})`,
+          'data-point-id': it.id, 'data-id': it.id, 'data-lod': lod,
+          class: 'selectable-item', style: `${visStyle}cursor:pointer`
+        });
+        const built = buildScaleBarSvgGroup({
+          meters: sbMeters,
+          mpp,
+          divisions: it.divisions || 4,
+          barStyle: it.barStyle || 'striped',
+          color: it.color || '#1e293b',
+          fontSize: it.fontSize || 11,
+          barHeight: it.barHeight || 7,
+          showBg: it.showBg !== false,
+          isSelected: isSel,
+          selCol,
+          zoom: state.zoom || 1,
+          centered: true
+        });
+        sbGroup.appendChild(built);
+        g.appendChild(sbGroup);
+        return;
+      }
       const sym = SYMBOLS.find(s => s.id === it.symbolId) || SYMBOLS[0];
       const sg = createSvg('g', { transform: `translate(${it.x}, ${it.y})`, 'data-point-id': it.id, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:pointer` });
       const sc = it.size || 1, fs = it.fontSize || 12, isPin = it.symbolId === 'map_pin', rot = it.rotate || 0;
@@ -504,6 +538,52 @@ export function exportMapImage() {
       const cBase = clone.getElementById('layer-baseimage'); if (cBase && hideBase) cBase.remove();
       const cDraft = clone.getElementById('layer-draft'); if (cDraft) cDraft.remove();
       cVp.insertBefore(createSvg('rect', { x: box.x - 100, y: box.y - 100, width: box.w + 200, height: box.h + 200, fill: MAPPLE_BG }), cVp.firstChild);
+
+      // 書き出し画像に縮尺バーを焼き込む
+      const incScale = document.getElementById('expIncludeScale')?.checked !== false;
+      if (incScale) {
+        const pos = document.getElementById('expScalePos')?.value || 'bl';
+        const mpp = Number(state.metersPerPx) || 1;
+        const targetBarW = Math.max(80, Math.min(box.w * 0.22, box.w * 0.35));
+        let expMeters = state.scaleHud?.mode === 'fixed'
+          ? Math.max(0.5, Number(state.scaleHud.fixedMeters) || 100)
+          : pickNiceScaleMeters(targetBarW, 1, mpp);
+        let barWorldW = expMeters / mpp;
+        if (barWorldW > box.w * 0.45 || barWorldW < box.w * 0.06) {
+          expMeters = pickNiceScaleMeters(targetBarW, 1, mpp);
+          barWorldW = expMeters / mpp;
+        }
+        const uiUnit = Math.max(10, Math.min(box.w, box.h) * 0.02);
+        const fs = round1(uiUnit * 0.95);
+        const bh = round1(Math.max(5, uiUnit * 0.55));
+        const padX = round1(uiUnit * 1.1);
+        const padY = round1(uiUnit * 0.8);
+        const cardW = barWorldW + padX * 2 + fs * 1.8;
+        const cardH = bh + fs * 2.1 + padY * 1.6;
+        const margin = round1(Math.max(14, Math.min(box.w, box.h) * 0.025));
+
+        const sx = (pos === 'tr' || pos === 'br') ? (box.x + box.w - margin - cardW / 2) : (box.x + margin + cardW / 2);
+        const sy = (pos === 'tl' || pos === 'tr') ? (box.y + margin + cardH / 2) : (box.y + box.h - margin - cardH / 2);
+
+        const expBarWrap = createSvg('g', { id: 'export-scale-bar', transform: `translate(${round1(sx)}, ${round1(sy)})` });
+        expBarWrap.appendChild(buildScaleBarSvgGroup({
+          meters: expMeters,
+          mpp,
+          divisions: 4,
+          barStyle: 'striped',
+          color: '#0f172a',
+          fontSize: fs,
+          barHeight: bh,
+          showBg: true,
+          isSelected: false,
+          selCol: '#4f46e5',
+          zoom: 1,
+          centered: true,
+          subCaption: `1px = ${mpp}m`
+        }));
+        cVp.appendChild(expBarWrap);
+      }
+
       const svgStr = new XMLSerializer().serializeToString(clone);
       if (format === 'svg') {
         const a = document.createElement('a'), blobUrl = URL.createObjectURL(new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' }));
@@ -556,4 +636,160 @@ export function syncBaseObjImages() {
       const node = imgLayer.querySelector(`[data-id="${it.id}"], [data-item-id="${it.id}"]`);
       if (node) baseObjLayer.appendChild(node);
     });
+}
+
+
+function buildScaleBarSvgGroup({
+  meters = 100, mpp = 1, divisions = 4, barStyle = 'striped',
+  color = '#1e293b', fontSize = 11, barHeight = 7,
+  showBg = true, isSelected = false, selCol = '#4f46e5', zoom = 1,
+  centered = true, subCaption = ''
+}) {
+  const safeMpp = Number(mpp) > 0 ? Number(mpp) : 1;
+  const w = Math.max(12, meters / safeMpp);
+  const divs = Math.max(1, Math.min(10, Math.round(Number(divisions) || 4)));
+  const fs = Math.max(6, Number(fontSize) || 11);
+  const bh = Math.max(3, Number(barHeight) || 7);
+  const padX = Math.max(10, fs * 1.3);
+  const padTop = Math.max(6, fs * 0.5);
+  const padBot = subCaption ? (fs * 1.15 + 6) : Math.max(6, fs * 0.5);
+  const totalW = w + padX * 2;
+  const totalH = fs * 1.25 + bh + padTop + padBot;
+  const x0 = centered ? -w / 2 : 0;
+  const barY = centered ? (fs * 0.35) : (fs * 1.25);
+  const boxX = x0 - padX;
+  const boxY = barY - fs * 1.2 - padTop * 0.6;
+
+  const wrap = createSvg('g');
+
+  if (showBg) {
+    wrap.appendChild(createSvg('rect', {
+      x: boxX, y: boxY, width: totalW, height: totalH, rx: Math.max(4, fs * 0.4),
+      fill: 'rgba(255,255,255,0.9)', stroke: '#cbd5e1', 'stroke-width': Math.max(0.8, bh * 0.14)
+    }));
+  } else {
+    wrap.appendChild(createSvg('rect', {
+      x: boxX, y: boxY, width: totalW, height: totalH, fill: 'transparent'
+    }));
+  }
+
+  const sw = Math.max(1, bh * 0.18);
+  if (barStyle === 'simple') {
+    wrap.appendChild(createSvg('path', {
+      d: `M ${x0} ${barY} L ${x0} ${barY + bh} L ${x0 + w} ${barY + bh} L ${x0 + w} ${barY}`,
+      fill: 'none', stroke: color, 'stroke-width': Math.max(1.5, sw * 1.3), 'stroke-linecap': 'square'
+    }));
+    for (let i = 1; i < divs; i++) {
+      const tx = x0 + (w * i) / divs;
+      wrap.appendChild(createSvg('line', {
+        x1: tx, y1: barY + bh * 0.35, x2: tx, y2: barY + bh,
+        stroke: color, 'stroke-width': sw
+      }));
+    }
+  } else if (barStyle === 'solid') {
+    wrap.appendChild(createSvg('rect', {
+      x: x0, y: barY, width: w, height: bh,
+      fill: color, stroke: color, 'stroke-width': sw
+    }));
+  } else {
+    // striped（地図帳・まっぷる風の白黒交互）
+    const segW = w / divs;
+    for (let i = 0; i < divs; i++) {
+      wrap.appendChild(createSvg('rect', {
+        x: x0 + i * segW, y: barY, width: segW, height: bh,
+        fill: i % 2 === 0 ? color : '#ffffff',
+        stroke: color, 'stroke-width': sw
+      }));
+    }
+  }
+
+  const lblY = barY - Math.max(3, fs * 0.35);
+  const addLbl = (x, text, anchor = 'middle') => {
+    const t = createSvg('text', {
+      x, y: lblY, 'text-anchor': anchor, 'dominant-baseline': 'auto',
+      'font-size': fs, 'font-weight': 700, fill: color,
+      style: 'font-family:"Inter","Noto Sans JP",sans-serif;pointer-events:none;'
+    });
+    t.textContent = text;
+    wrap.appendChild(t);
+  };
+
+  addLbl(x0, '0', 'middle');
+  if (divs >= 2 && divs % 2 === 0 && w >= fs * 4.5) {
+    addLbl(x0 + w / 2, formatMeters(meters / 2), 'middle');
+  }
+  addLbl(x0 + w, formatMeters(meters), 'middle');
+
+  if (subCaption) {
+    const sub = createSvg('text', {
+      x: x0 + w / 2, y: barY + bh + fs * 0.95, 'text-anchor': 'middle',
+      'font-size': Math.max(7, fs * 0.78), 'font-weight': 600, fill: '#64748b',
+      style: 'font-family:"Inter","Noto Sans JP",sans-serif;pointer-events:none;'
+    });
+    sub.textContent = subCaption;
+    wrap.appendChild(sub);
+  }
+
+  if (isSelected) {
+    wrap.appendChild(createSvg('rect', {
+      x: boxX - 2, y: boxY - 2, width: totalW + 4, height: totalH + 4, rx: 4,
+      fill: 'rgba(79,70,229,0.06)', stroke: selCol,
+      'stroke-width': 2 / Math.max(0.15, zoom),
+      'stroke-dasharray': `${5 / Math.max(0.15, zoom)} ${3 / Math.max(0.15, zoom)}`,
+      'pointer-events': 'none'
+    }));
+  }
+  return wrap;
+}
+
+export function renderScaleHud() {
+  const hud = document.getElementById('mapScaleHud');
+  if (!hud) return;
+  if (!state.scaleHud || !state.scaleHud.visible) {
+    hud.classList.add('hidden');
+    return;
+  }
+  hud.classList.remove('hidden');
+
+  const mpp = Number(state.metersPerPx) || 1;
+  const z = Math.max(0.05, Number(state.zoom) || 1);
+  let meters;
+  let barPx;
+  let clampedNote = '';
+
+  if (state.scaleHud.mode === 'fixed') {
+    meters = Math.max(0.5, Number(state.scaleHud.fixedMeters) || 100);
+    barPx = (meters / mpp) * z;
+    if (barPx < 20) {
+      clampedNote = '拡大で実寸表示';
+      barPx = 20;
+    } else if (barPx > 220) {
+      clampedNote = '縮小で実寸表示';
+      barPx = 220;
+    }
+  } else {
+    meters = pickNiceScaleMeters(108, z, mpp);
+    barPx = Math.max(24, Math.min(220, (meters / mpp) * z));
+  }
+
+  const labelEl = document.getElementById('scaleHudLabels');
+  const barEl = document.getElementById('scaleHudBar');
+  const metaEl = document.getElementById('scaleHudMeta');
+  if (!labelEl || !barEl || !metaEl) return;
+
+  const midLabel = barPx >= 75 ? `<span>${formatMeters(meters / 2)}</span>` : '';
+  labelEl.style.width = `${Math.round(barPx)}px`;
+  labelEl.innerHTML = `<span>0</span>${midLabel}<span>${formatMeters(meters)}</span>`;
+
+  barEl.style.width = `${Math.round(barPx)}px`;
+  barEl.innerHTML = `
+    <span class="flex-1 h-full bg-slate-800"></span>
+    <span class="flex-1 h-full bg-white"></span>
+    <span class="flex-1 h-full bg-slate-800"></span>
+    <span class="flex-1 h-full bg-white"></span>`;
+
+  const worldPx = round1(meters / mpp);
+  const modeTxt = state.scaleHud.mode === 'fixed' ? '固定' : '自動';
+  const unitHint = state.unitMode === 'px' ? `${worldPx}px` : `1px=${mpp}m`;
+  metaEl.textContent = clampedNote ? `${unitHint} (${clampedNote})` : `${unitHint}・${modeTxt}`;
 }
