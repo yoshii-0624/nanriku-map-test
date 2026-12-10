@@ -178,22 +178,34 @@ export function openNewMapModal() {
 // ==================== スマホ下パネル ====================
 export function applyMobilePanelHeight() {
   if (!dom.rightPanelEl) return;
-  if (window.innerWidth >= 768) { dom.rightPanelEl.style.height = ''; return; }
+  if (window.innerWidth >= 768) {
+    dom.rightPanelEl.style.height = '';
+    dom.rightPanelEl.style.minHeight = '';
+    renderScaleHud();
+    return;
+  }
   dom.rightPanelEl.style.transition = 'height 150ms ease';
-  dom.rightPanelEl.style.height = runtime.mobilePanelExpanded ? '52vh' : '22vh';
+  dom.rightPanelEl.style.height = runtime.mobilePanelExpanded ? '62vh' : '14vh';
+  dom.rightPanelEl.style.minHeight = runtime.mobilePanelExpanded ? '' : '96px';
   const expBtn = document.getElementById('expandRightPanelBtn');
   if (expBtn) expBtn.textContent = runtime.mobilePanelExpanded ? '▼ 小さく' : '▲ 広げる';
+  renderScaleHud();
+  setTimeout(renderScaleHud, 170);
 }
 
 export function openMobilePanel() {
-  runtime.mobilePanelExpanded = false; applyMobilePanelHeight();
+  runtime.mobilePanelExpanded = false;
   dom.rightPanelEl.classList.remove('hidden'); dom.rightPanelEl.classList.add('flex');
   document.getElementById('toggleRightPanelBtn')?.classList.add('hidden');
+  applyMobilePanelHeight();
 }
 
 export function closeMobilePanel() {
+  runtime.mobilePanelExpanded = false;
   dom.rightPanelEl.classList.add('hidden'); dom.rightPanelEl.classList.remove('flex');
   document.getElementById('toggleRightPanelBtn')?.classList.remove('hidden');
+  renderScaleHud();
+  setTimeout(renderScaleHud, 60);
 }
 
 // ==================== ヘッダー・公開／パスワード表示 ====================
@@ -214,7 +226,7 @@ export function updateAuthUI() {
   if (isGoogleLoggedIn()) {
     const u = state.authUser;
     label.textContent = u.displayName || (u.email ? u.email.split('@')[0] : 'ログイン中');
-    btn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 border border-emerald-400 text-[10px] sm:text-[11px] font-bold text-white max-w-[115px] sm:max-w-[150px]';
+    btn.className = 'inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 border border-emerald-400 text-[10px] sm:text-[11px] font-bold text-white max-w-[36px] sm:max-w-[150px]';
     btn.title = `${u.displayName || ''} (${u.email || ''}) でログイン中・タップでログアウト`;
     if (u.photoURL) {
       avatar.innerHTML = `<img src="${esc(u.photoURL)}" alt="" class="w-full h-full object-cover" referrerpolicy="no-referrer" />`;
@@ -223,7 +235,7 @@ export function updateAuthUI() {
     }
   } else {
     label.textContent = 'ログイン';
-    btn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-slate-600 text-[10px] sm:text-[11px] font-bold text-slate-100 max-w-[115px] sm:max-w-[150px]';
+    btn.className = 'inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-slate-600 text-[10px] sm:text-[11px] font-bold text-slate-100 max-w-[36px] sm:max-w-[150px]';
     btn.title = 'Googleアカウントでログイン（スマホ・PC間で作成者権限を引き継ぎ）';
     avatar.textContent = 'G';
   }
@@ -1022,7 +1034,9 @@ function renderRangeNumber(id, label, value, min, max, step = 1, unit = 'px', in
 function bindRangeNumber(id, min, max, step, onChange, inputMax = max) {
   const rangeEl = document.getElementById(id), numEl = document.getElementById(`${id}_num`);
   if (!rangeEl || !numEl) return;
-  const roundStep = v => step < 1 ? Math.round(v * 10) / 10 : Math.round(v);
+  const dec = step < 0.1 ? 2 : (step < 1 ? 1 : 0);
+  const mult = 10 ** dec;
+  const roundStep = v => Math.round(v * mult) / mult;
   rangeEl.oninput = e => { const v = roundStep(+e.target.value); numEl.value = v; onChange(v); };
   numEl.oninput = e => {
     if (e.target.value === '' || e.target.value === '-') return;
@@ -1034,6 +1048,49 @@ function bindRangeNumber(id, min, max, step, onChange, inputMax = max) {
     const raw = +numEl.value, v = isNaN(raw) ? min : roundStep(Math.max(min, Math.min(inputMax, raw)));
     numEl.value = v; rangeEl.value = Math.max(min, Math.min(max, v)); onChange(v);
   };
+}
+
+function getMetricScale() {
+  return state.unitMode !== 'px' ? (Number(state.metersPerPx) || 1) : 1;
+}
+function getMetricUnit() {
+  return state.unitMode !== 'px' ? 'm' : 'px';
+}
+function pxToUnitDisp(pxVal, digits = 2) {
+  const m = 10 ** digits;
+  return Math.round(Number(pxVal || 0) * getMetricScale() * m) / m;
+}
+function unitDispToPx(dispVal) {
+  const sc = getMetricScale();
+  return Math.round((Number(dispVal || 0) / (sc > 0 ? sc : 1)) * 100) / 100;
+}
+function getMetricStep(stepPx) {
+  const raw = stepPx * getMetricScale();
+  if (raw < 0.1) return 0.05;
+  if (raw < 1) return Math.round(raw * 10) / 10;
+  return Math.round(raw * 10) / 10;
+}
+function renderMetricRange(id, label, pxVal, minPx, maxPx, stepPx = 1, inputMaxPx = maxPx, showRangeInLabel = false) {
+  const sc = getMetricScale();
+  const unit = getMetricUnit();
+  const dMin = Math.round(minPx * sc * 100) / 100;
+  const dMax = Math.round(maxPx * sc * 100) / 100;
+  const dInMax = Math.round(inputMaxPx * sc * 100) / 100;
+  const dStep = getMetricStep(stepPx);
+  const dVal = pxToUnitDisp(pxVal, dStep < 0.1 ? 2 : (dStep < 1 ? 1 : 0));
+  const fullLabel = showRangeInLabel ? `${label}（${dMin}〜${dMax}${unit}）` : label;
+  return renderRangeNumber(id, fullLabel, dVal, dMin, dMax, dStep, unit, dInMax);
+}
+function bindMetricRange(id, minPx, maxPx, stepPx, onChangePx, inputMaxPx = maxPx) {
+  const sc = getMetricScale();
+  const dMin = Math.round(minPx * sc * 100) / 100;
+  const dMax = Math.round(maxPx * sc * 100) / 100;
+  const dInMax = Math.round(inputMaxPx * sc * 100) / 100;
+  const dStep = getMetricStep(stepPx);
+  bindRangeNumber(id, dMin, dMax, dStep, dispV => {
+    const px = Math.max(minPx, Math.min(inputMaxPx, unitDispToPx(dispV)));
+    onChangePx(px);
+  }, dInMax);
 }
 
 function moveZOrder(it, dir) {
@@ -1076,11 +1133,13 @@ function renderLodSelect(id, val = 'wide') {
 }
 
 function renderLineLabelSection(prefix, obj) {
+  const unit = getMetricUnit();
+  const curDisp = pxToUnitDisp(obj.labelSize || 11, 1);
   return `
     <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
       <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-700"><input id="${prefix}_showLabel" type="checkbox" ${obj.showLabel?'checked':''} class="accent-indigo-600"/><span>線沿いに名称を表示</span></label>
       <div id="${prefix}_lblBox" class="${obj.showLabel?'':'hidden'} grid grid-cols-2 gap-1.5 pt-1">
-        <label class="block"><span class="text-slate-500 text-[10px]">文字サイズ (<span id="${prefix}_ls_v">${obj.labelSize||11}</span>px)</span><input id="${prefix}_labelSize" type="range" min="6" max="36" value="${obj.labelSize||11}" class="w-full accent-indigo-600"/></label>
+        <label class="block"><span class="text-slate-500 text-[10px]">文字サイズ (<span id="${prefix}_ls_v">${curDisp}</span>${unit})</span><input id="${prefix}_labelSize" type="range" min="6" max="36" step="0.5" value="${obj.labelSize||11}" class="w-full accent-indigo-600"/></label>
         <label class="block"><span class="text-slate-500 text-[10px]">位置 (<span id="${prefix}_lp_v">${obj.labelPosPct||50}</span>%)</span><input id="${prefix}_labelPosPct" type="range" min="10" max="90" value="${obj.labelPosPct||50}" class="w-full accent-indigo-600"/></label>
       </div>
     </div>`;
@@ -1091,7 +1150,7 @@ function bindLineLabelSection(prefix, obj, onPatch) {
   const sz = document.getElementById(`${prefix}_labelSize`), pos = document.getElementById(`${prefix}_labelPosPct`);
   if (!cb) return;
   cb.onchange = e => { const v = e.target.checked; box.classList.toggle('hidden', !v); onPatch({ showLabel: v }); };
-  sz.oninput = e => { const v = +e.target.value; document.getElementById(`${prefix}_ls_v`).textContent = v; onPatch({ labelSize: v }); };
+  sz.oninput = e => { const v = +e.target.value; document.getElementById(`${prefix}_ls_v`).textContent = pxToUnitDisp(v, 1); onPatch({ labelSize: v }); };
   pos.oninput = e => { const v = +e.target.value; document.getElementById(`${prefix}_lp_v`).textContent = v; onPatch({ labelPosPct: v }); };
 }
 
@@ -1148,7 +1207,7 @@ function renderTextControls(prefix, obj, isSelected = false) {
     <label class="block"><span class="text-slate-500">文字内容</span><input id="${prefix}_text" value="${esc(obj.text)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect(`${prefix}_fontId`, obj.fontId)}</label>
     ${renderColorControl(`${prefix}_color`, '文字色', obj.color || '#1e293b')}
-    ${renderRangeNumber(`${prefix}_size`, '文字サイズ', obj.size || 16, 6, 160, 1, 'px', 300)}
+    ${renderMetricRange(`${prefix}_size`, '文字サイズ', obj.size || 16, 6, 160, 1, 300)}
     <div class="grid grid-cols-4 gap-1">
       <button id="${prefix}_bold" class="py-1.5 rounded border font-bold text-[10px] ${obj.bold?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">B 太字</button>
       <button id="${prefix}_italic" class="py-1.5 rounded border italic text-[10px] ${obj.italic?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">I 斜体</button>
@@ -1157,14 +1216,14 @@ function renderTextControls(prefix, obj, isSelected = false) {
     </div>
     <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-2 ${obj.halo===false?'opacity-50':''}">
       ${renderColorControl(`${prefix}_haloColor`, 'ふちの色', obj.haloColor || '#ffffff')}
-      ${renderRangeNumber(`${prefix}_haloWidth`, 'ふちの太さ', obj.haloWidth ?? 4, 0, 20, 0.5, 'px', 40)}
+      ${renderMetricRange(`${prefix}_haloWidth`, 'ふちの太さ', obj.haloWidth ?? 4, 0, 20, 0.5, 40)}
     </div>
     <div class="block">
       <span class="text-slate-500 text-[11px]">文字揃え・均等割付</span>
       <div class="grid grid-cols-4 gap-1 mt-0.5">${[['left','左揃え'],['center','中央'],['right','右揃え'],['justify','均等割付']].map(([a, lbl]) => `<button type="button" class="${prefix}-txt-align py-1.5 rounded border text-[10px] font-bold ${align===a?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50 text-slate-700'}" data-a="${a}">${lbl}</button>`).join('')}</div>
     </div>
-    ${renderRangeNumber(`${prefix}_boxWidth`, '文字枠の幅（緑■ドラッグ可）', boxW, 20, 800, 1, 'px', 2000)}
-    ${renderRangeNumber(`${prefix}_spacing`, '字間（均等割付以外）', obj.spacing || 0, -10, 100, 0.5, 'px', 200)}
+    ${renderMetricRange(`${prefix}_boxWidth`, '文字枠の幅（緑■ドラッグ可）', boxW, 20, 800, 1, 2000)}
+    ${renderMetricRange(`${prefix}_spacing`, '字間（均等割付以外）', obj.spacing || 0, -10, 100, 0.5, 200)}
     ${renderRangeNumber(`${prefix}_rotate`, '回転角度', obj.rotate || 0, -180, 180, 1, '°', 360)}
     ${renderLodSelect(`${prefix}_lod`, obj.lod || 'wide')}
     ${isSelected ? '<div class="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1">文字枠左右の <b>緑の■</b> をドラッグすると幅や均等割付の間隔を直接変えられます。</div>' : ''}`;
@@ -1175,20 +1234,20 @@ function bindTextControls(prefix, obj, onPatch, onRerender) {
   byId(`${prefix}_text`).oninput = e => onPatch({ text: e.target.value });
   byId(`${prefix}_fontId`).onchange = e => onPatch({ fontId: e.target.value });
   bindColorControl(`${prefix}_color`, c => onPatch({ color: c }));
-  bindRangeNumber(`${prefix}_size`, 6, 160, 1, v => onPatch({ size: v }), 300);
+  bindMetricRange(`${prefix}_size`, 6, 160, 1, v => onPatch({ size: v }), 300);
   byId(`${prefix}_bold`).onclick = () => { onPatch({ bold: !obj.bold }); onRerender(); };
   byId(`${prefix}_italic`).onclick = () => { onPatch({ italic: !obj.italic }); onRerender(); };
   byId(`${prefix}_vertical`).onclick = () => { onPatch({ vertical: !obj.vertical }); onRerender(); };
   byId(`${prefix}_halo`).onclick = () => { onPatch({ halo: obj.halo === false }); onRerender(); };
   bindColorControl(`${prefix}_haloColor`, c => onPatch({ haloColor: c }));
-  bindRangeNumber(`${prefix}_haloWidth`, 0, 20, 0.5, v => onPatch({ haloWidth: v }), 40);
+  bindMetricRange(`${prefix}_haloWidth`, 0, 20, 0.5, v => onPatch({ haloWidth: v }), 40);
   document.querySelectorAll(`.${prefix}-txt-align`).forEach(b => b.onclick = () => {
     const nextAlign = b.dataset.a, p = { align: nextAlign };
     if ((nextAlign === 'justify' || nextAlign === 'left' || nextAlign === 'right') && !obj.boxWidth) p.boxWidth = getDefaultTextBoxWidth(obj);
     onPatch(p); onRerender();
   });
-  bindRangeNumber(`${prefix}_boxWidth`, 20, 800, 1, v => onPatch({ boxWidth: v }), 2000);
-  bindRangeNumber(`${prefix}_spacing`, -10, 100, 0.5, v => onPatch({ spacing: v }), 200);
+  bindMetricRange(`${prefix}_boxWidth`, 20, 800, 1, v => onPatch({ boxWidth: v }), 2000);
+  bindMetricRange(`${prefix}_spacing`, -10, 100, 0.5, v => onPatch({ spacing: v }), 200);
   bindRangeNumber(`${prefix}_rotate`, -180, 180, 1, v => onPatch({ rotate: v }), 360);
 }
 
@@ -1470,7 +1529,7 @@ function renderDraftEditorHTML(tool) {
     ${renderRailStyleSelect('d_railStyle', detectRailStyleId(d))}
     <label class="block"><span class="text-slate-500">路線名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '路線カラー', d.color)}
-    ${renderRangeNumber('d_width', '太さ（0.1〜16px）', d.width, 0.1, 16, 0.1, 'px', 16)}
+    ${renderMetricRange('d_width', '太さ', d.width, 0.1, 16, 0.1, 16, true)}
     ${renderLineLabelSection('d', d)}
     ${renderLodSelect('d_lod', d.lod)}
     <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1480,7 +1539,7 @@ function renderDraftEditorHTML(tool) {
     <label class="block"><span class="text-slate-500">駅名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderBadgeListEditor('d', d.badges)}
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('d_fontId', d.fontId)}</label>
-    ${renderRangeNumber('d_st_fs', '大きさ', d.fontSize||11, 6, 48, 1, 'px', 96)}
+    ${renderMetricRange('d_st_fs', '大きさ', d.fontSize||11, 6, 48, 1, 96)}
     <div class="grid grid-cols-3 gap-1">${['box','circle','square'].map(s => `<button class="st-style py-1.5 rounded border ${d.style===s?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-s="${s}">${{box:'長方形枠',circle:'●＋文字',square:'□＋文字'}[s]}</button>`).join('')}</div>
     <div class="grid grid-cols-2 gap-1.5"><button id="d_st_horiz" class="py-1 rounded border font-semibold ${!d.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">横書き</button><button id="d_st_vert" class="py-1 rounded border font-semibold ${d.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">縦書き</button></div>
     ${renderRangeNumber('d_st_rot', '角度', d.rotate||0, -90, 90, 1, '°', 180)}
@@ -1495,7 +1554,7 @@ function renderDraftEditorHTML(tool) {
     <label class="block"><span class="text-slate-500">道路名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '中身の色', d.color)}
     ${renderColorControl('d_border', '縁の色', d.borderColor)}
-    ${renderRangeNumber('d_width', '太さ（0.1〜20px）', d.width, 0.1, 20, 0.1, 'px', 20)}
+    ${renderMetricRange('d_width', '太さ', d.width, 0.1, 20, 0.1, 20, true)}
     ${renderLineLabelSection('d', d)}
     ${renderLodSelect('d_lod', d.lod)}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1512,7 +1571,7 @@ function renderDraftEditorHTML(tool) {
         <label class="block"><span class="text-slate-500">サイズ (<span id="d_size_v">${Math.round(d.size*100)}</span>%)</span><input id="d_size" type="range" min="0.5" max="3" step="0.1" value="${d.size}" class="w-full mt-1 accent-indigo-600"/></label>
         <label class="block"><span class="text-slate-500">向き (<span id="d_rot_v">${d.rotate||0}</span>°)</span><input id="d_rotate" type="range" min="-180" max="180" value="${d.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
       </div>
-      ${!isSign ? `<label class="block"><span class="text-slate-500">文字サイズ (<span id="d_fs_v">${d.fontSize}</span>px)</span><input id="d_fontSize" type="range" min="6" max="48" value="${d.fontSize}" class="w-full mt-1 accent-indigo-600"/></label>` : ''}
+      ${!isSign ? `<label class="block"><span class="text-slate-500">文字サイズ (<span id="d_fs_v">${pxToUnitDisp(d.fontSize, 1)}</span>${getMetricUnit()})</span><input id="d_fontSize" type="range" min="6" max="48" step="0.5" value="${d.fontSize}" class="w-full mt-1 accent-indigo-600"/></label>` : ''}
       ${!isSign ? `
         <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
           <div class="flex items-center justify-between">
@@ -1521,7 +1580,7 @@ function renderDraftEditorHTML(tool) {
           </div>
           <div class="${d.halo===false?'opacity-50':''} space-y-2">
             ${renderColorControl('d_sym_haloColor', 'ふちの色', d.haloColor || '#ffffff')}
-            ${renderRangeNumber('d_sym_haloWidth', 'ふちの太さ', d.haloWidth ?? 3, 0, 20, 0.5, 'px', 40)}
+            ${renderMetricRange('d_sym_haloWidth', 'ふちの太さ', d.haloWidth ?? 3, 0, 20, 0.5, 40)}
           </div>
         </div>` : ''}
       ${renderLodSelect('d_lod', d.lod)}`;
@@ -1535,13 +1594,13 @@ function renderDraftEditorHTML(tool) {
     <label class="block"><span class="text-slate-500">図形の名前</span><input id="d_name" value="${esc(d.name || '図形')}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${d.shapeType !== 'free' ? `
       <div class="grid grid-cols-2 gap-2">
-        ${renderRangeNumber('d_sizeW', '初期幅', d.sizeW || 100, 20, 400, 5, 'px', 1000)}
-        ${renderRangeNumber('d_sizeH', '初期高さ', d.sizeH || 70, 20, 400, 5, 'px', 1000)}
+        ${renderMetricRange('d_sizeW', '初期幅', d.sizeW || 100, 20, 400, 5, 1000)}
+        ${renderMetricRange('d_sizeH', '初期高さ', d.sizeH || 70, 20, 400, 5, 1000)}
       </div>` : '<p class="text-[10px] text-indigo-700 bg-indigo-50 p-1.5 rounded-lg border border-indigo-200">地図上を3点以上タップし「確定」で自由な多角形を作成します。</p>'}
     ${renderColorControl('d_fillColor', '塗りつぶし色', d.fillColor || '#93c5fd')}
     ${renderRangeNumber('d_fillOpacity', '塗りの不透明度', d.fillOpacity ?? 60, 0, 100, 5, '%', 100)}
     ${renderColorControl('d_color', '枠線の色', d.color || '#2563eb')}
-    ${renderRangeNumber('d_strokeWidth', '枠線の太さ', d.strokeWidth ?? 2, 0, 16, 0.1, 'px', 30)}
+    ${renderMetricRange('d_strokeWidth', '枠線の太さ', d.strokeWidth ?? 2, 0, 16, 0.1, 30)}
     <div class="grid grid-cols-2 gap-1.5">
       <button type="button" id="d_join_round" class="py-1.5 rounded border font-semibold text-[11px] ${(d.strokeJoin||'round')==='round'?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">丸縁（角丸）</button>
       <button type="button" id="d_join_miter" class="py-1.5 rounded border font-semibold text-[11px] ${d.strokeJoin==='miter'?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">角張り（直角）</button>
@@ -1561,7 +1620,7 @@ function renderDraftEditorHTML(tool) {
     </div>
     <label class="block"><span class="text-slate-500">名称・標高数値</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '線の色', d.color)}
-    ${renderRangeNumber('d_width', '太さ', d.width, 0.1, 12, 0.1, 'px', 12)}
+    ${renderMetricRange('d_width', '太さ', d.width, 0.1, 12, 0.1, 12, true)}
     <select id="d_dash" class="w-full px-2 py-1.5 border rounded-lg bg-white"><option value="" ${d.dash===''?'selected':''}>実線</option><option value="8 5" ${d.dash==='8 5'?'selected':''}>破線</option><option value="8 4 2 4" ${d.dash==='8 4 2 4'?'selected':''}>一点鎖線</option><option value="12 4 2 4 2 4" ${d.dash==='12 4 2 4 2 4'?'selected':''}>二点鎖線</option></select>
     ${renderLineLabelSection('d', d)}
     ${renderLodSelect('d_lod', d.lod)}
@@ -1580,7 +1639,7 @@ function renderDraftEditorHTML(tool) {
     <div class="font-bold text-slate-800">河川を引く</div>
     <label class="block"><span class="text-slate-500">河川名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '川の色', d.color)}
-    ${renderRangeNumber('d_width', '川幅', d.width, 0.5, 40, 0.5, 'px', 60)}
+    ${renderMetricRange('d_width', '川幅', d.width, 0.5, 40, 0.5, 60)}
     ${renderLineLabelSection('d', d)}
     ${renderLodSelect('d_lod', d.lod)}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1595,13 +1654,13 @@ function bindDraftEditorEvents(tool) {
     byId('d_railStyle').onchange = e => { Object.assign(d, getRailStylePatch(e.target.value, true)); renderRightPanel(); };
     byId('d_name').oninput = e => d.name = e.target.value;
     bindColorControl('d_color', c => d.color = c);
-    bindRangeNumber('d_width', 0.1, 16, 0.1, v => d.width = v, 16);
+    bindMetricRange('d_width', 0.1, 16, 0.1, v => d.width = v, 16);
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   } else if (tool === 'station') {
     byId('d_name').oninput = e => d.name = e.target.value;
     bindBadgeListEditor('d', d.badges, (list, rerender) => { d.badges = list; if (rerender) renderRightPanel(); });
     byId('d_fontId').onchange = e => d.fontId = e.target.value;
-    bindRangeNumber('d_st_fs', 6, 48, 1, v => d.fontSize = v, 96);
+    bindMetricRange('d_st_fs', 6, 48, 1, v => d.fontSize = v, 96);
     document.querySelectorAll('.st-style').forEach(b => b.onclick = () => { d.style = b.dataset.s; renderRightPanel(); });
     byId('d_st_horiz').onclick = () => { d.vertical = false; renderRightPanel(); };
     byId('d_st_vert').onclick = () => { d.vertical = true; renderRightPanel(); };
@@ -1617,7 +1676,7 @@ function bindDraftEditorEvents(tool) {
     byId('d_name').oninput = e => d.name = e.target.value;
     bindColorControl('d_color', c => d.color = c);
     bindColorControl('d_border', c => d.borderColor = c);
-    bindRangeNumber('d_width', 0.1, 20, 0.1, v => d.width = v, 20);
+    bindMetricRange('d_width', 0.1, 20, 0.1, v => d.width = v, 20);
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   } else if (tool === 'symbol') {
     document.querySelectorAll('.sym-cat-btn').forEach(b => b.onclick = () => { state.symbolCat = b.dataset.cat; renderRightPanel(); });
@@ -1635,23 +1694,23 @@ function bindDraftEditorEvents(tool) {
     bindColorControl('d_color', c => d.color = c);
     byId('d_size').oninput = e => { d.size = +e.target.value; byId('d_size_v').textContent = Math.round(d.size * 100); };
     byId('d_rotate').oninput = e => { d.rotate = +e.target.value; byId('d_rot_v').textContent = d.rotate; };
-    if (byId('d_fontSize')) byId('d_fontSize').oninput = e => { d.fontSize = +e.target.value; byId('d_fs_v').textContent = d.fontSize; };
+    if (byId('d_fontSize')) byId('d_fontSize').oninput = e => { d.fontSize = +e.target.value; byId('d_fs_v').textContent = pxToUnitDisp(d.fontSize, 1); };
     if (byId('d_sym_halo')) {
       byId('d_sym_halo').onclick = () => { d.halo = d.halo === false; renderRightPanel(); };
       bindColorControl('d_sym_haloColor', c => d.haloColor = c);
-      bindRangeNumber('d_sym_haloWidth', 0, 20, 0.5, v => d.haloWidth = v, 40);
+      bindMetricRange('d_sym_haloWidth', 0, 20, 0.5, v => d.haloWidth = v, 40);
     }
   } else if (tool === 'text') bindTextControls('d', d, p => Object.assign(d, p), renderRightPanel);
   else if (tool === 'shape') {
     const curvedShapes = ['circle', 'semicircle', 'crescent', 'heart'];
     byId('d_shapeType').onchange = e => { d.shapeType = e.target.value; d.curved = curvedShapes.includes(d.shapeType); renderRightPanel(); };
     byId('d_name').oninput = e => d.name = e.target.value;
-    bindRangeNumber('d_sizeW', 20, 400, 5, v => d.sizeW = v, 1000);
-    bindRangeNumber('d_sizeH', 20, 400, 5, v => d.sizeH = v, 1000);
+    bindMetricRange('d_sizeW', 20, 400, 5, v => d.sizeW = v, 1000);
+    bindMetricRange('d_sizeH', 20, 400, 5, v => d.sizeH = v, 1000);
     bindColorControl('d_fillColor', c => d.fillColor = c);
     bindRangeNumber('d_fillOpacity', 0, 100, 5, v => d.fillOpacity = v, 100);
     bindColorControl('d_color', c => d.color = c);
-    bindRangeNumber('d_strokeWidth', 0, 16, 0.1, v => d.strokeWidth = v, 30);
+    bindMetricRange('d_strokeWidth', 0, 16, 0.1, v => d.strokeWidth = v, 30);
     byId('d_join_round').onclick = () => { d.strokeJoin = 'round'; renderRightPanel(); };
     byId('d_join_miter').onclick = () => { d.strokeJoin = 'miter'; renderRightPanel(); };
     byId('d_dash').onchange = e => d.dash = e.target.value;
@@ -1663,7 +1722,7 @@ function bindDraftEditorEvents(tool) {
     });
     byId('d_name').oninput = e => d.name = e.target.value;
     bindColorControl('d_color', c => d.color = c);
-    bindRangeNumber('d_width', 0.1, 12, 0.1, v => d.width = v, 12);
+    bindMetricRange('d_width', 0.1, 12, 0.1, v => d.width = v, 12);
     byId('d_dash').onchange = e => d.dash = e.target.value;
     byId('d_double').onchange = e => d.doubleLine = e.target.checked;
     byId('d_curved').onchange = e => d.curved = e.target.checked;
@@ -1675,7 +1734,7 @@ function bindDraftEditorEvents(tool) {
   } else if (tool === 'river') {
     byId('d_name').oninput = e => d.name = e.target.value;
     bindColorControl('d_color', c => d.color = c);
-    bindRangeNumber('d_width', 0.5, 40, 0.5, v => d.width = v, 60);
+    bindMetricRange('d_width', 0.5, 40, 0.5, v => d.width = v, 60);
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   }
 }
@@ -1686,7 +1745,7 @@ function renderSelectedEditorHTML(it) {
     ${renderRailStyleSelect('s_railStyle', detectRailStyleId(it))}
     <label class="block"><span class="text-slate-500">路線名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '路線カラー', it.color||'#1e293b')}
-    ${renderRangeNumber('s_width', '太さ（0.1〜16px）', it.width ?? 5, 0.1, 16, 0.1, 'px', 16)}
+    ${renderMetricRange('s_width', '太さ', it.width ?? 5, 0.1, 16, 0.1, 16, true)}
     ${renderLineLabelSection('s', it)}
     ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1694,7 +1753,7 @@ function renderSelectedEditorHTML(it) {
     <label class="block"><span class="text-slate-500">駅名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderBadgeListEditor('s', getStationBadges(it))}
     <label class="block"><span class="text-slate-500">フォント（Adobe Fonts）</span>${renderFontSelect('s_fontId', it.fontId)}</label>
-    ${renderRangeNumber('s_st_fs', '大きさ', it.fontSize||11, 6, 48, 1, 'px', 96)}
+    ${renderMetricRange('s_st_fs', '大きさ', it.fontSize||11, 6, 48, 1, 96)}
     <div class="grid grid-cols-3 gap-1">${['box','circle','square'].map(s => `<button class="s-st-style py-1.5 rounded border ${it.style===s?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}" data-s="${s}">${{box:'長方形枠',circle:'●＋文字',square:'□＋文字'}[s]}</button>`).join('')}</div>
     <div class="grid grid-cols-2 gap-1.5"><button id="s_st_horiz" class="py-1 rounded border font-semibold ${!it.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">横書き</button><button id="s_st_vert" class="py-1 rounded border font-semibold ${it.vertical?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">縦書き</button></div>
     ${renderRangeNumber('s_st_rot', '角度', it.rotate||0, -90, 90, 1, '°', 180)}
@@ -1707,7 +1766,7 @@ function renderSelectedEditorHTML(it) {
     <label class="block"><span class="text-slate-500">道路名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '中身の色', it.color||'#f59e0b')}
     ${renderColorControl('s_border', '縁の色', it.borderColor||'#334155')}
-    ${renderRangeNumber('s_width', '太さ（0.1〜20px）', it.width ?? 6, 0.1, 20, 0.1, 'px', 20)}
+    ${renderMetricRange('s_width', '太さ', it.width ?? 6, 0.1, 20, 0.1, 20, true)}
     ${renderLineLabelSection('s', it)}
     ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1749,13 +1808,13 @@ function renderSelectedEditorHTML(it) {
       </div>
       ${renderColorControl('s_color', 'バー・文字の色', it.color || '#1e293b')}
       <div class="grid grid-cols-2 gap-2">
-        ${renderRangeNumber('s_sb_fs', '文字サイズ', it.fontSize || 11, 6, 48, 1, 'px', 120)}
-        ${renderRangeNumber('s_sb_bh', 'バーの高さ', it.barHeight || 7, 3, 30, 1, 'px', 80)}
+        ${renderMetricRange('s_sb_fs', '文字サイズ', it.fontSize || 11, 6, 48, 1, 120)}
+        ${renderMetricRange('s_sb_bh', 'バーの高さ', it.barHeight || 7, 3, 30, 1, 80)}
       </div>
       ${renderRangeNumber('s_sb_rot', '回転角度', it.rotate || 0, -180, 180, 1, '°', 360)}
       <div class="grid grid-cols-2 gap-1.5">
-        <label class="block"><span class="text-[10px] text-slate-500">X座標 (px)</span><input id="s_sb_x" type="number" step="1" value="${Math.round(it.x || 0)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
-        <label class="block"><span class="text-[10px] text-slate-500">Y座標 (px)</span><input id="s_sb_y" type="number" step="1" value="${Math.round(it.y || 0)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
+        <label class="block"><span class="text-[10px] text-slate-500">X座標 (${getMetricUnit()})</span><input id="s_sb_x" type="number" step="0.5" value="${pxToUnitDisp(it.x || 0, 1)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
+        <label class="block"><span class="text-[10px] text-slate-500">Y座標 (${getMetricUnit()})</span><input id="s_sb_y" type="number" step="0.5" value="${pxToUnitDisp(it.y || 0, 1)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
       </div>
       ${renderLodSelect('s_lod', it.lod || 'wide')}`;
   } else if (it.type === 'symbol') {
@@ -1769,7 +1828,7 @@ function renderSelectedEditorHTML(it) {
         <label class="block"><span class="text-slate-500">サイズ (<span id="s_size_v">${Math.round((it.size||1)*100)}</span>%)</span><input id="s_size" type="range" min="0.5" max="3" step="0.1" value="${it.size||1}" class="w-full mt-1 accent-indigo-600"/></label>
         <label class="block"><span class="text-slate-500">向き (<span id="s_rot_v">${it.rotate||0}</span>°)</span><input id="s_rotate" type="range" min="-180" max="180" value="${it.rotate||0}" class="w-full mt-1 accent-indigo-600"/></label>
       </div>
-      ${!isSign ? `<label class="block"><span class="text-slate-500">文字サイズ (<span id="s_fs_v">${it.fontSize||12}</span>px)</span><input id="s_fontSize" type="range" min="6" max="48" value="${it.fontSize||12}" class="w-full mt-1 accent-indigo-600"/></label>` : ''}
+      ${!isSign ? `<label class="block"><span class="text-slate-500">文字サイズ (<span id="s_fs_v">${pxToUnitDisp(it.fontSize||12, 1)}</span>${getMetricUnit()})</span><input id="s_fontSize" type="range" min="6" max="48" step="0.5" value="${it.fontSize||12}" class="w-full mt-1 accent-indigo-600"/></label>` : ''}
       ${!isSign ? `
         <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
           <div class="flex items-center justify-between">
@@ -1778,7 +1837,7 @@ function renderSelectedEditorHTML(it) {
           </div>
           <div class="${it.halo===false?'opacity-50':''} space-y-2">
             ${renderColorControl('s_sym_haloColor', 'ふちの色', it.haloColor || '#ffffff')}
-            ${renderRangeNumber('s_sym_haloWidth', 'ふちの太さ', it.haloWidth ?? 3, 0, 20, 0.5, 'px', 40)}
+            ${renderMetricRange('s_sym_haloWidth', 'ふちの太さ', it.haloWidth ?? 3, 0, 20, 0.5, 40)}
           </div>
         </div>` : ''}
       ${renderLodSelect('s_lod', it.lod||'mid')}`;
@@ -1817,13 +1876,13 @@ function renderSelectedEditorHTML(it) {
     <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
       <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-700"><input id="s_shp_showLabel" type="checkbox" ${it.showLabel?'checked':''} class="accent-indigo-600"/><span>図形の中央に名前を表示</span></label>
       <div id="s_shp_lblBox" class="${it.showLabel?'':'hidden'} pt-1">
-        ${renderRangeNumber('s_shp_labelSize', '文字サイズ', it.labelSize || 12, 8, 48, 1, 'px', 120)}
+        ${renderMetricRange('s_shp_labelSize', '文字サイズ', it.labelSize || 12, 8, 48, 1, 120)}
       </div>
     </div>
     ${renderColorControl('s_fillColor', '塗りつぶし色', it.fillColor || '#93c5fd')}
     ${renderRangeNumber('s_fillOpacity', '塗りの不透明度', it.fillOpacity ?? 60, 0, 100, 5, '%', 100)}
     ${renderColorControl('s_color', '枠線の色', it.color || '#2563eb')}
-    ${renderRangeNumber('s_strokeWidth', '枠線の太さ', it.strokeWidth ?? 2, 0, 16, 0.1, 'px', 30)}
+    ${renderMetricRange('s_strokeWidth', '枠線の太さ', it.strokeWidth ?? 2, 0, 16, 0.1, 30)}
     <div class="grid grid-cols-2 gap-1.5">
       <button type="button" id="s_join_round" class="py-1.5 rounded border font-semibold text-[11px] ${(it.strokeJoin||'round')==='round'?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">丸縁（角丸）</button>
       <button type="button" id="s_join_miter" class="py-1.5 rounded border font-semibold text-[11px] ${it.strokeJoin==='miter'?'bg-indigo-600 text-white border-indigo-600':'bg-slate-50'}">角張り（直角）</button>
@@ -1847,8 +1906,8 @@ function renderSelectedEditorHTML(it) {
       <button type="button" id="s_imgScalePlus" class="flex-1 py-1 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded font-semibold text-[11px]">+10%</button>
     </div>
     <div class="grid grid-cols-2 gap-1.5">
-      <label class="block"><span class="text-[10px] text-slate-500">X座標</span><input id="s_imgX" type="number" step="1" value="${Math.round(it.x || 0)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
-      <label class="block"><span class="text-[10px] text-slate-500">Y座標</span><input id="s_imgY" type="number" step="1" value="${Math.round(it.y || 0)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
+      <label class="block"><span class="text-[10px] text-slate-500">X座標 (${getMetricUnit()})</span><input id="s_imgX" type="number" step="0.5" value="${pxToUnitDisp(it.x || 0, 1)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
+      <label class="block"><span class="text-[10px] text-slate-500">Y座標 (${getMetricUnit()})</span><input id="s_imgY" type="number" step="0.5" value="${pxToUnitDisp(it.y || 0, 1)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
     </div>
     ${renderRangeNumber('s_imgRotate', '回転角度', it.rotate || 0, -180, 180, 1, '°', 360)}
     ${renderRangeNumber('s_imgOpacity', '透明度（不透明度）', it.opacity ?? 100, 5, 100, 1, '%', 100)}
@@ -1857,7 +1916,7 @@ function renderSelectedEditorHTML(it) {
   else if (it.type === 'boundary') body = `
     <label class="block"><span class="text-slate-500">名称・標高数値</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '線の色', it.color||'#94a3b8')}
-    ${renderRangeNumber('s_width', '太さ', it.width ?? 2.5, 0.1, 12, 0.1, 'px', 12)}
+    ${renderMetricRange('s_width', '太さ', it.width ?? 2.5, 0.1, 12, 0.1, 12, true)}
     <select id="s_dash" class="w-full px-2 py-1.5 border rounded-lg bg-white"><option value="" ${(it.dash||'')===''?'selected':''}>実線</option><option value="8 5" ${it.dash==='8 5'?'selected':''}>破線</option><option value="8 4 2 4" ${it.dash==='8 4 2 4'?'selected':''}>一点鎖線</option><option value="12 4 2 4 2 4" ${it.dash==='12 4 2 4 2 4'?'selected':''}>二点鎖線</option></select>
     ${renderLineLabelSection('s', it)}
     ${renderLodSelect('s_lod', it.lod||'mid')}
@@ -1872,7 +1931,7 @@ function renderSelectedEditorHTML(it) {
   else if (it.type === 'river') body = `
     <label class="block"><span class="text-slate-500">河川名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '川の色', it.color||'#7cc7ed')}
-    ${renderRangeNumber('s_width', '川幅', it.width ?? 6, 0.5, 40, 0.5, 'px', 60)}
+    ${renderMetricRange('s_width', '川幅', it.width ?? 6, 0.5, 40, 0.5, 60)}
     ${renderLineLabelSection('s', it)}
     ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
@@ -1884,9 +1943,11 @@ function renderSelectedEditorHTML(it) {
     const isClosedPoly = it.type === 'shape' || it.type === 'terrain';
     const lenPx = calcPathLengthPx(selPtsForLen, isClosedPoly);
     const lenM = formatMeters(pxToMeters(lenPx));
+    const primaryLen = state.unitMode === 'px' ? `${round1(lenPx)}px` : lenM;
+    const subLen = state.unitMode === 'px' ? `(${lenM})` : `(${round1(lenPx)}px)`;
     metricBadgeHTML = `<div class="px-2 py-1 rounded-lg bg-sky-50 border border-sky-200 text-[10px] text-sky-900 flex items-center justify-between">
       <span class="font-bold">${isClosedPoly ? '📏 外周長' : '📏 全長'}</span>
-      <span class="font-mono font-bold">${lenM} <span class="text-sky-600 font-normal">(${round1(lenPx)}px)</span></span>
+      <span class="font-mono font-bold">${primaryLen} <span class="text-sky-600 font-normal">${subLen}</span></span>
     </div>`;
   }
   return `
@@ -1944,13 +2005,13 @@ function bindSelectedEditorEvents(it) {
     byId('s_railStyle').onchange = e => { patch(getRailStylePatch(e.target.value, false)); renderRightPanel(); };
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
-    bindRangeNumber('s_width', 0.1, 16, 0.1, v => patch({ width: v }), 16);
+    bindMetricRange('s_width', 0.1, 16, 0.1, v => patch({ width: v }), 16);
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
   } else if (it.type === 'station') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindBadgeListEditor('s', getStationBadges(it), (list, rerender) => { patch({ badges: list, code: '', badgeShape: 'none' }); if (rerender) renderRightPanel(); });
     byId('s_fontId').onchange = e => patch({ fontId: e.target.value });
-    bindRangeNumber('s_st_fs', 6, 48, 1, v => patch({ fontSize: v }), 96);
+    bindMetricRange('s_st_fs', 6, 48, 1, v => patch({ fontSize: v }), 96);
     document.querySelectorAll('.s-st-style').forEach(b => b.onclick = () => { patch({ style: b.dataset.s }); renderRightPanel(); });
     byId('s_st_horiz').onclick = () => { patch({ vertical: false }); renderRightPanel(); };
     byId('s_st_vert').onclick = () => { patch({ vertical: true }); renderRightPanel(); };
@@ -1966,7 +2027,7 @@ function bindSelectedEditorEvents(it) {
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
     bindColorControl('s_border', c => patch({ borderColor: c }));
-    bindRangeNumber('s_width', 0.1, 20, 0.1, v => patch({ width: v }), 20);
+    bindMetricRange('s_width', 0.1, 20, 0.1, v => patch({ width: v }), 20);
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
   } else if (it.type === 'symbol' && it.isScaleBar) {
     byId('s_name').oninput = e => patch({ name: e.target.value });
@@ -1985,11 +2046,11 @@ function bindSelectedEditorEvents(it) {
     byId('s_sb_divs').onchange = e => patch({ divisions: +e.target.value || 4 });
     byId('s_sb_bg').onchange = e => patch({ showBg: e.target.checked });
     bindColorControl('s_color', c => patch({ color: c }));
-    bindRangeNumber('s_sb_fs', 6, 48, 1, v => patch({ fontSize: v }), 120);
-    bindRangeNumber('s_sb_bh', 3, 30, 1, v => patch({ barHeight: v }), 80);
+    bindMetricRange('s_sb_fs', 6, 48, 1, v => patch({ fontSize: v }), 120);
+    bindMetricRange('s_sb_bh', 3, 30, 1, v => patch({ barHeight: v }), 80);
     bindRangeNumber('s_sb_rot', -180, 180, 1, v => patch({ rotate: v }), 360);
-    byId('s_sb_x').oninput = e => patch({ x: +e.target.value || 0 });
-    byId('s_sb_y').oninput = e => patch({ y: +e.target.value || 0 });
+    byId('s_sb_x').oninput = e => patch({ x: unitDispToPx(+e.target.value || 0) });
+    byId('s_sb_y').oninput = e => patch({ y: unitDispToPx(+e.target.value || 0) });
   } else if (it.type === 'symbol') {
     document.querySelectorAll('.sym-cat-btn').forEach(b => b.onclick = () => { state.symbolCat = b.dataset.cat; renderRightPanel(); });
     document.querySelectorAll('.sel-sym-btn').forEach(b => b.onclick = () => { patch({ symbolId: b.dataset.symId }); renderRightPanel(); });
@@ -1999,11 +2060,11 @@ function bindSelectedEditorEvents(it) {
     bindColorControl('s_color', c => patch({ color: c }));
     byId('s_size').oninput = e => { const v = +e.target.value; byId('s_size_v').textContent = Math.round(v * 100); patch({ size: v }); };
     byId('s_rotate').oninput = e => { const v = +e.target.value; byId('s_rot_v').textContent = v; patch({ rotate: v }); };
-    if (byId('s_fontSize')) byId('s_fontSize').oninput = e => { const v = +e.target.value; byId('s_fs_v').textContent = v; patch({ fontSize: v }); };
+    if (byId('s_fontSize')) byId('s_fontSize').oninput = e => { const v = +e.target.value; byId('s_fs_v').textContent = pxToUnitDisp(v, 1); patch({ fontSize: v }); };
     if (byId('s_sym_halo')) {
       byId('s_sym_halo').onclick = () => { patch({ halo: state.items[it.id].halo === false }); renderRightPanel(); };
       bindColorControl('s_sym_haloColor', c => patch({ haloColor: c }));
-      bindRangeNumber('s_sym_haloWidth', 0, 20, 0.5, v => patch({ haloWidth: v }), 40);
+      bindMetricRange('s_sym_haloWidth', 0, 20, 0.5, v => patch({ haloWidth: v }), 40);
     }
   } else if (it.type === 'text') bindTextControls('s', state.items[it.id], patch, renderRightPanel);
   else if (it.type === 'shape') {
@@ -2137,11 +2198,11 @@ function bindSelectedEditorEvents(it) {
 
     byId('s_name').oninput = e => patch({ name: e.target.value });
     byId('s_shp_showLabel').onchange = e => { const v = e.target.checked; byId('s_shp_lblBox').classList.toggle('hidden', !v); patch({ showLabel: v }); };
-    bindRangeNumber('s_shp_labelSize', 8, 48, 1, v => patch({ labelSize: v }), 120);
+    bindMetricRange('s_shp_labelSize', 8, 48, 1, v => patch({ labelSize: v }), 120);
     bindColorControl('s_fillColor', c => patch({ fillColor: c }));
     bindRangeNumber('s_fillOpacity', 0, 100, 5, v => patch({ fillOpacity: v }), 100);
     bindColorControl('s_color', c => patch({ color: c }));
-    bindRangeNumber('s_strokeWidth', 0, 16, 0.1, v => patch({ strokeWidth: v }), 30);
+    bindMetricRange('s_strokeWidth', 0, 16, 0.1, v => patch({ strokeWidth: v }), 30);
     byId('s_join_round').onclick = () => { patch({ strokeJoin: 'round' }); renderRightPanel(); };
     byId('s_join_miter').onclick = () => { patch({ strokeJoin: 'miter' }); renderRightPanel(); };
     byId('s_dash').onchange = e => patch({ dash: e.target.value });
@@ -2168,15 +2229,15 @@ function bindSelectedEditorEvents(it) {
     byId('s_imgScaleMinus').onclick = () => { const v = Math.max(5, (state.items[it.id].scale ?? 100) - 10); patch({ scale: v }); renderRightPanel(); };
     byId('s_imgScaleReset').onclick = () => { patch({ scale: 100 }); renderRightPanel(); };
     byId('s_imgScalePlus').onclick = () => { const v = Math.min(1000, (state.items[it.id].scale ?? 100) + 10); patch({ scale: v }); renderRightPanel(); };
-    byId('s_imgX').oninput = e => patch({ x: +e.target.value || 0 });
-    byId('s_imgY').oninput = e => patch({ y: +e.target.value || 0 });
+    byId('s_imgX').oninput = e => patch({ x: unitDispToPx(+e.target.value || 0) });
+    byId('s_imgY').oninput = e => patch({ y: unitDispToPx(+e.target.value || 0) });
     bindRangeNumber('s_imgRotate', -180, 180, 1, v => patch({ rotate: v }), 360);
     bindRangeNumber('s_imgOpacity', 5, 100, 1, v => patch({ opacity: v }), 100);
     bindRangeNumber('s_imgSaturate', 0, 200, 1, v => patch({ saturate: v }), 300);
   } else if (it.type === 'boundary') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
-    bindRangeNumber('s_width', 0.1, 12, 0.1, v => patch({ width: v }), 12);
+    bindMetricRange('s_width', 0.1, 12, 0.1, v => patch({ width: v }), 12);
     byId('s_dash').onchange = e => patch({ dash: e.target.value });
     byId('s_double').onchange = e => patch({ doubleLine: e.target.checked });
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
@@ -2188,7 +2249,7 @@ function bindSelectedEditorEvents(it) {
   } else if (it.type === 'river') {
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
-    bindRangeNumber('s_width', 0.5, 40, 0.5, v => patch({ width: v }), 60);
+    bindMetricRange('s_width', 0.5, 40, 0.5, v => patch({ width: v }), 60);
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
   }
 }
