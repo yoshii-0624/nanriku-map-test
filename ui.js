@@ -4,19 +4,22 @@ import {
   uid, esc, round1, showToast, isItemSelected, setSelectionIds, selectWithGroupAwareness,
   getGroupBadgeMap, canRegroupSelection, toArraySafe,
   detectRailStyleId, getRailStylePatch, getDefaultTextBoxWidth, getEffectiveTextBoxWidth,
-  isRoomOwner, markRoomUnlocked, normalizeHex, getStationBadges, getItemDisplayTitle,
-  getAllCategories
+  isRoomOwner, isGoogleLoggedIn, canClaimRoomOwnership, markRoomUnlocked, normalizeHex,
+  getStationBadges, getItemDisplayTitle, getAllCategories, clientToWorld,
+  saveUnitMode, saveScaleHud, pxToMeters, metersToPx, formatMeters, formatDistance,
+  calcPathLengthPx, pickNiceScaleMeters
 } from "./state.js";
 import { mergeOverlappingTerrains, createShapePoints } from "./geometry.js";
 import {
   tryOpenRoom, registerMapEntry, deleteMapEntry, migrateMapId, subscribeRoom,
   saveItem, saveItemsBatch, deleteItem, deleteItemsBatch, saveMeta,
-  loadSample, exportJson, importJsonFile
+  loadSample, exportJson, importJsonFile, signInWithGoogle, signOutGoogle
 } from "./storage.js";
 import {
   updateViewport, updateLodVisibility, applyLayerOrder,
-  renderAll, renderBaseImages, renderDraftLayer, exportMapImage
+  renderAll, renderBaseImages, renderDraftLayer, exportMapImage, renderScaleHud
 } from "./render.js";
+import { initAIAssistant } from "./aiAssistant.js";
 
 // ==================== 履歴（Undo / Redo） ====================
 const MAX_HISTORY = 40;
@@ -203,20 +206,172 @@ export function updateCurrentMapHeader() {
   renderOwnerAccessUI();
 }
 
+export function updateAuthUI() {
+  const btn = document.getElementById('googleAuthBtn');
+  const avatar = document.getElementById('googleAuthAvatar');
+  const label = document.getElementById('googleAuthLabel');
+  if (!btn || !avatar || !label) return;
+  if (isGoogleLoggedIn()) {
+    const u = state.authUser;
+    label.textContent = u.displayName || (u.email ? u.email.split('@')[0] : 'ログイン中');
+    btn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 border border-emerald-400 text-[10px] sm:text-[11px] font-bold text-white max-w-[115px] sm:max-w-[150px]';
+    btn.title = `${u.displayName || ''} (${u.email || ''}) でログイン中・タップでログアウト`;
+    if (u.photoURL) {
+      avatar.innerHTML = `<img src="${esc(u.photoURL)}" alt="" class="w-full h-full object-cover" referrerpolicy="no-referrer" />`;
+    } else {
+      avatar.textContent = (u.displayName || u.email || 'G').slice(0, 1).toUpperCase();
+    }
+  } else {
+    label.textContent = 'ログイン';
+    btn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-slate-600 text-[10px] sm:text-[11px] font-bold text-slate-100 max-w-[115px] sm:max-w-[150px]';
+    btn.title = 'Googleアカウントでログイン（スマホ・PC間で作成者権限を引き継ぎ）';
+    avatar.textContent = 'G';
+  }
+  renderOwnerAccessUI();
+  renderScaleControlsUI();
+}
+
 function renderOwnerAccessUI() {
   const entry = state.mapRegistry[state.roomId];
   const badge = document.getElementById('ownerBadge');
-  if (!badge || !entry) return;
-  badge.textContent = entry.isPrivate ? '🔒 非公開' : '公開中';
-  badge.className = entry.isPrivate
-    ? 'text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold'
-    : 'text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold';
-  const toggle = document.getElementById('ownerPrivateToggle');
-  const pwdIn = document.getElementById('ownerPwdInput');
-  const pwdBox = document.getElementById('ownerPwdBox');
-  if (toggle) toggle.checked = !!entry.isPrivate;
-  if (pwdIn) pwdIn.value = entry.roomPwd || '';
-  if (pwdBox) pwdBox.style.display = entry.isPrivate ? '' : 'none';
+  if (badge && entry) {
+    badge.textContent = entry.isPrivate ? '🔒 非公開' : '公開中';
+    badge.className = entry.isPrivate
+      ? 'text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold'
+      : 'text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold';
+    const toggle = document.getElementById('ownerPrivateToggle');
+    const pwdIn = document.getElementById('ownerPwdInput');
+    const pwdBox = document.getElementById('ownerPwdBox');
+    if (toggle) toggle.checked = !!entry.isPrivate;
+    if (pwdIn) pwdIn.value = entry.roomPwd || '';
+    if (pwdBox) pwdBox.style.display = entry.isPrivate ? '' : 'none';
+  }
+  const ownerNameEl = document.getElementById('ownerNameDisplay');
+  const claimBtn = document.getElementById('claimOwnerBtn');
+  if (ownerNameEl && entry) {
+    if (entry.ownerEmail) {
+      const mine = isRoomOwner(entry);
+      ownerNameEl.textContent = `${entry.ownerName || entry.ownerEmail}${mine ? '（あなた）' : ''}`;
+    } else {
+      ownerNameEl.textContent = '未登録（Googleログインで作成者登録可）';
+    }
+  }
+  if (claimBtn) {
+    claimBtn.classList.toggle('hidden', !canClaimRoomOwnership(entry));
+  }
+}
+
+export function updateUnitUI() {
+  const isM = state.unitMode !== 'px';
+  const lbl = document.getElementById('unitToggleLabel');
+  if (lbl) lbl.textContent = isM ? '単位: m' : '単位: px';
+  const tBtn = document.getElementById('unitToggleBtn');
+  if (tBtn) {
+    tBtn.className = isM
+      ? 'px-2 h-7 sm:h-8 rounded-lg bg-indigo-50 border border-indigo-300 text-indigo-800 hover:bg-indigo-100 text-[10px] sm:text-[11px] font-bold flex items-center'
+      : 'px-2 h-7 sm:h-8 rounded-lg bg-slate-100 border border-slate-300 text-slate-700 hover:bg-slate-200 text-[10px] sm:text-[11px] font-bold flex items-center';
+  }
+  const mBtn = document.getElementById('panelUnitMBtn');
+  const pBtn = document.getElementById('panelUnitPxBtn');
+  if (mBtn && pBtn) {
+    mBtn.className = `py-1.5 rounded-lg border text-[11px] font-bold ${isM ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`;
+    pBtn.className = `py-1.5 rounded-lg border text-[11px] font-bold ${!isM ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'}`;
+  }
+  renderScaleHud();
+  updateDrawingBanner();
+  renderRightPanel();
+}
+
+export function renderScaleControlsUI() {
+  const entry = state.mapRegistry[state.roomId];
+  const mpp = Number(state.metersPerPx) || 1;
+  const owner = isRoomOwner(entry);
+
+  const mppBadge = document.getElementById('areaMppBadge');
+  if (mppBadge) mppBadge.textContent = `1px = ${mpp}m`;
+
+  const tag = document.getElementById('areaMppOwnerTag');
+  if (tag) {
+    tag.textContent = owner ? (entry?.ownerEmail ? '👑 作成者（変更可）' : '変更可能') : '🔒 作成者のみ';
+    tag.className = owner
+      ? 'text-[9px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold'
+      : 'text-[9px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold';
+  }
+
+  const mppIn = document.getElementById('areaMppInput');
+  const applyBtn = document.getElementById('areaMppApplyBtn');
+  const lockedMsg = document.getElementById('areaMppLockedMsg');
+  if (mppIn) { mppIn.value = mpp; mppIn.disabled = !owner; }
+  if (applyBtn) applyBtn.disabled = !owner;
+  if (lockedMsg) lockedMsg.classList.toggle('hidden', owner);
+
+  document.querySelectorAll('.mpp-preset-btn').forEach(b => {
+    const val = Number(b.dataset.mpp);
+    const active = Math.abs(val - mpp) < 0.001;
+    b.disabled = !owner;
+    b.className = `mpp-preset-btn py-1 rounded border text-[10px] font-bold transition ${
+      active ? 'bg-sky-600 text-white border-sky-600' : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-sky-50'
+    } ${!owner ? 'opacity-50 cursor-not-allowed' : ''}`;
+  });
+
+  const hudToggle = document.getElementById('scaleHudToggle');
+  const hudMode = document.getElementById('scaleHudMode');
+  const fixedBox = document.getElementById('scaleHudFixedBox');
+  const fixedPresets = document.getElementById('scaleHudFixedPresets');
+  const fixedIn = document.getElementById('scaleHudFixedInput');
+  if (hudToggle) hudToggle.checked = state.scaleHud?.visible !== false;
+  if (hudMode) hudMode.value = state.scaleHud?.mode === 'fixed' ? 'fixed' : 'auto';
+  const isFixed = state.scaleHud?.mode === 'fixed';
+  if (fixedBox) fixedBox.classList.toggle('hidden', !isFixed);
+  if (fixedPresets) fixedPresets.classList.toggle('hidden', !isFixed);
+  if (fixedIn) fixedIn.value = state.scaleHud?.fixedMeters || 100;
+}
+
+function addScaleBarObject() {
+  const r = dom.svgEl?.getBoundingClientRect?.() || { width: 800, height: 600 };
+  const centerX = round1((-state.panX + r.width / 2) / state.zoom);
+  const centerY = round1((-state.panY + r.height / 2) / state.zoom);
+  const mpp = Number(state.metersPerPx) || 1;
+  const initMeters = state.scaleHud?.mode === 'fixed'
+    ? Math.max(1, Number(state.scaleHud.fixedMeters) || 100)
+    : pickNiceScaleMeters(110, state.zoom, mpp);
+
+  recordHistory();
+  const maxZ = Object.values(state.items)
+    .filter(x => x.type === 'symbol')
+    .reduce((m, x) => Math.max(m, x.zIndex || 0), -1);
+
+  const item = {
+    id: uid('scl'),
+    type: 'symbol',
+    isScaleBar: true,
+    symbolId: 'dot',
+    name: `縮尺バー（${formatMeters(initMeters)}）`,
+    scaleMeters: initMeters,
+    divisions: 4,
+    barStyle: 'striped',
+    color: '#1e293b',
+    fontSize: 11,
+    barHeight: 7,
+    showBg: true,
+    rotate: 0,
+    x: centerX,
+    y: centerY,
+    lod: 'wide',
+    zIndex: maxZ + 1
+  };
+  state.items[item.id] = item;
+  saveItem(item);
+  state.tool = 'select';
+  setSelectionIds([item.id]);
+  syncCanvasPointerMode();
+  updateSelectionBars();
+  renderAll();
+  renderRightPanel();
+  renderObjectListModal();
+  document.getElementById('tabPropsBtn')?.click();
+  if (window.innerWidth < 768) openMobilePanel();
+  showToast(`縮尺バー（${formatMeters(initMeters)}）を地図上に配置しました`);
 }
 
 export function openRoomLockModal(entry) {
@@ -351,10 +506,13 @@ export function updateSelectionBars() {
 
 export function updateDrawingBanner() {
   const b = document.getElementById('drawingBanner');
+  if (!b) return;
   if (!state.drawingPoints.length) { b.classList.add('hidden'); return; }
   b.classList.remove('hidden');
   const min = (state.tool === 'terrain' || state.tool === 'shape') ? 3 : 2;
-  document.getElementById('drawingGuideText').textContent = `頂点: ${state.drawingPoints.length}（最小${min}点）`;
+  const lenPx = calcPathLengthPx(state.drawingPoints, false);
+  const lenTxt = state.drawingPoints.length >= 2 ? `・延長 ${formatDistance(lenPx)}` : '';
+  document.getElementById('drawingGuideText').textContent = `頂点: ${state.drawingPoints.length}（最小${min}点${lenTxt}）`;
 }
 
 export function openVertexChoiceModal(item, nearIdx, insertSegIdx, insertPt) {
@@ -1553,7 +1711,54 @@ function renderSelectedEditorHTML(it) {
     ${renderLineLabelSection('s', it)}
     ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
-  else if (it.type === 'symbol') {
+  else if (it.type === 'symbol' && it.isScaleBar) {
+    const sbMeters = Math.max(0.5, Number(it.scaleMeters) || 100);
+    const sbPx = round1(metersToPx(sbMeters));
+    body = `
+      <div class="p-2 rounded-lg bg-sky-50 border border-sky-200 text-[11px] text-sky-900 space-y-1">
+        <div class="font-bold">📏 縮尺バー（オブジェクト）</div>
+        <div class="text-[10px] text-sky-700">現在のエリア基準（1px = ${state.metersPerPx || 1}m）での幅：<b>${sbPx}px</b></div>
+      </div>
+      <label class="block"><span class="text-slate-500">名称（一覧表示用）</span><input id="s_name" value="${esc(it.name || '')}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
+      <div class="space-y-1">
+        <span class="text-slate-500 text-[11px]">縮尺の幅（メートル）</span>
+        <div class="flex flex-wrap gap-1">
+          ${[10, 20, 50, 100, 200, 500, 1000, 2000, 5000].map(m => `<button type="button" class="s-sb-preset px-2 py-1 rounded border text-[10px] font-bold ${Math.abs(sbMeters - m) < 0.01 ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-indigo-50'}" data-m="${m}">${formatMeters(m)}</button>`).join('')}
+        </div>
+        ${renderRangeNumber('s_sb_meters', 'カスタム幅（m）', sbMeters, 1, 10000, 1, 'm', 500000)}
+      </div>
+      <label class="block">
+        <span class="text-slate-500 text-[11px]">デザイン</span>
+        <select id="s_sb_style" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg bg-white text-[11px] font-semibold">
+          <option value="striped" ${(it.barStyle || 'striped') === 'striped' ? 'selected' : ''}>白黒交互（地図帳・まっぷる風）</option>
+          <option value="simple" ${it.barStyle === 'simple' ? 'selected' : ''}>シンプル線（コの字）</option>
+          <option value="solid" ${it.barStyle === 'solid' ? 'selected' : ''}>単色太バー</option>
+        </select>
+      </label>
+      <div class="grid grid-cols-2 gap-2">
+        <label class="block">
+          <span class="text-slate-500 text-[11px]">目盛り分割数</span>
+          <select id="s_sb_divs" class="w-full mt-0.5 px-2 py-1 border rounded-lg bg-white text-[11px]">
+            ${[1, 2, 4, 5].map(d => `<option value="${d}" ${(it.divisions || 4) == d ? 'selected' : ''}>${d}分割</option>`).join('')}
+          </select>
+        </label>
+        <label class="flex items-center gap-1.5 mt-4 cursor-pointer text-[11px] font-semibold text-slate-700">
+          <input id="s_sb_bg" type="checkbox" ${it.showBg !== false ? 'checked' : ''} class="accent-indigo-600"/>
+          <span>白背景カード</span>
+        </label>
+      </div>
+      ${renderColorControl('s_color', 'バー・文字の色', it.color || '#1e293b')}
+      <div class="grid grid-cols-2 gap-2">
+        ${renderRangeNumber('s_sb_fs', '文字サイズ', it.fontSize || 11, 6, 48, 1, 'px', 120)}
+        ${renderRangeNumber('s_sb_bh', 'バーの高さ', it.barHeight || 7, 3, 30, 1, 'px', 80)}
+      </div>
+      ${renderRangeNumber('s_sb_rot', '回転角度', it.rotate || 0, -180, 180, 1, '°', 360)}
+      <div class="grid grid-cols-2 gap-1.5">
+        <label class="block"><span class="text-[10px] text-slate-500">X座標 (px)</span><input id="s_sb_x" type="number" step="1" value="${Math.round(it.x || 0)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
+        <label class="block"><span class="text-[10px] text-slate-500">Y座標 (px)</span><input id="s_sb_y" type="number" step="1" value="${Math.round(it.y || 0)}" class="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono"/></label>
+      </div>
+      ${renderLodSelect('s_lod', it.lod || 'wide')}`;
+  } else if (it.type === 'symbol') {
     const isSign = SYMBOLS.find(s => s.id === it.symbolId)?.isSign;
     body = `
       ${renderSymbolPicker(it.symbolId, 'sel-sym-btn')}
@@ -1581,8 +1786,15 @@ function renderSelectedEditorHTML(it) {
   else if (it.type === 'shape') {
     const shpPts = toArraySafe(it.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
     const shpXs = shpPts.map(p => p.x), shpYs = shpPts.map(p => p.y);
-    const curW = shpPts.length >= 2 ? Math.max(1, Math.round(Math.max(...shpXs) - Math.min(...shpXs))) : (it.sizeW || 100);
-    const curH = shpPts.length >= 2 ? Math.max(1, Math.round(Math.max(...shpYs) - Math.min(...shpYs))) : (it.sizeH || 70);
+    const curWPx = shpPts.length >= 2 ? Math.max(1, Math.round(Math.max(...shpXs) - Math.min(...shpXs))) : (it.sizeW || 100);
+    const curHPx = shpPts.length >= 2 ? Math.max(1, Math.round(Math.max(...shpYs) - Math.min(...shpYs))) : (it.sizeH || 70);
+    const isM = state.unitMode !== 'px';
+    const unitLbl = isM ? 'm' : 'px';
+    const mpp = Number(state.metersPerPx) || 1;
+    const dispW = isM ? round1(curWPx * mpp) : curWPx;
+    const dispH = isM ? round1(curHPx * mpp) : curHPx;
+    const maxSlider = isM ? Math.max(600, Math.round(600 * mpp)) : 600;
+    const maxInput = isM ? Math.max(3000, Math.round(3000 * mpp)) : 3000;
     body = `
     ${renderShapeTypeSelect('s_shapeType', it.shapeType || 'rect')}
     <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
@@ -1593,8 +1805,8 @@ function renderSelectedEditorHTML(it) {
         <button type="button" id="s_shpScalePlus" class="flex-1 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded font-semibold text-[11px]">+10%</button>
       </div>
       <div class="grid grid-cols-2 gap-2 pt-1 border-t border-slate-200">
-        ${renderRangeNumber('s_sizeW', '横の長さ（幅）', curW, 10, 600, 1, 'px', 3000)}
-        ${renderRangeNumber('s_sizeH', '縦の長さ（高さ）', curH, 10, 600, 1, 'px', 3000)}
+        ${renderRangeNumber('s_sizeW', '横の長さ（幅）', dispW, 1, maxSlider, isM && mpp < 1 ? 0.5 : 1, unitLbl, maxInput)}
+        ${renderRangeNumber('s_sizeH', '縦の長さ（高さ）', dispH, 1, maxSlider, isM && mpp < 1 ? 0.5 : 1, unitLbl, maxInput)}
       </div>
       <label class="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-slate-600">
         <input id="s_keepAspect" type="checkbox" class="accent-indigo-600"/>
@@ -1665,7 +1877,18 @@ function renderSelectedEditorHTML(it) {
     ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
 
-    const cats = getAllCategories();
+  const cats = getAllCategories();
+  const selPtsForLen = toArraySafe(it.points);
+  let metricBadgeHTML = '';
+  if (selPtsForLen.length >= 2) {
+    const isClosedPoly = it.type === 'shape' || it.type === 'terrain';
+    const lenPx = calcPathLengthPx(selPtsForLen, isClosedPoly);
+    const lenM = formatMeters(pxToMeters(lenPx));
+    metricBadgeHTML = `<div class="px-2 py-1 rounded-lg bg-sky-50 border border-sky-200 text-[10px] text-sky-900 flex items-center justify-between">
+      <span class="font-bold">${isClosedPoly ? '📏 外周長' : '📏 全長'}</span>
+      <span class="font-mono font-bold">${lenM} <span class="text-sky-600 font-normal">(${round1(lenPx)}px)</span></span>
+    </div>`;
+  }
   return `
     ${returnToolAfterLongPress ? `
       <button id="returnPrevToolBtn" type="button" class="w-full py-1.5 px-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] shadow-xs">
@@ -1680,6 +1903,7 @@ function renderSelectedEditorHTML(it) {
       <input id="s_category" list="selCatList" value="${esc(it.category || '')}" placeholder="例: JR / 〇〇電鉄 / 高速道路" class="w-full mt-0.5 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]"/>
       <datalist id="selCatList">${cats.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist>
     </label>
+    ${metricBadgeHTML}
     ${body}
     ${renderZOrderButtons()}
     <div class="pt-2 border-t border-slate-200 grid grid-cols-2 gap-1.5">
@@ -1744,6 +1968,28 @@ function bindSelectedEditorEvents(it) {
     bindColorControl('s_border', c => patch({ borderColor: c }));
     bindRangeNumber('s_width', 0.1, 20, 0.1, v => patch({ width: v }), 20);
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
+  } else if (it.type === 'symbol' && it.isScaleBar) {
+    byId('s_name').oninput = e => patch({ name: e.target.value });
+    document.querySelectorAll('.s-sb-preset').forEach(b => {
+      b.onclick = () => {
+        const m = Number(b.dataset.m) || 100;
+        patch({ scaleMeters: m, name: `縮尺バー（${formatMeters(m)}）` });
+        renderRightPanel();
+        renderObjectListModal();
+      };
+    });
+    bindRangeNumber('s_sb_meters', 1, 10000, 1, v => {
+      patch({ scaleMeters: v, name: `縮尺バー（${formatMeters(v)}）` });
+    }, 500000);
+    byId('s_sb_style').onchange = e => patch({ barStyle: e.target.value });
+    byId('s_sb_divs').onchange = e => patch({ divisions: +e.target.value || 4 });
+    byId('s_sb_bg').onchange = e => patch({ showBg: e.target.checked });
+    bindColorControl('s_color', c => patch({ color: c }));
+    bindRangeNumber('s_sb_fs', 6, 48, 1, v => patch({ fontSize: v }), 120);
+    bindRangeNumber('s_sb_bh', 3, 30, 1, v => patch({ barHeight: v }), 80);
+    bindRangeNumber('s_sb_rot', -180, 180, 1, v => patch({ rotate: v }), 360);
+    byId('s_sb_x').oninput = e => patch({ x: +e.target.value || 0 });
+    byId('s_sb_y').oninput = e => patch({ y: +e.target.value || 0 });
   } else if (it.type === 'symbol') {
     document.querySelectorAll('.sym-cat-btn').forEach(b => b.onclick = () => { state.symbolCat = b.dataset.cat; renderRightPanel(); });
     document.querySelectorAll('.sel-sym-btn').forEach(b => b.onclick = () => { patch({ symbolId: b.dataset.symId }); renderRightPanel(); });
@@ -1823,6 +2069,13 @@ function bindSelectedEditorEvents(it) {
     let baseB = basePts.length >= 2 ? getShapeBounds(basePts) : { cx: 0, cy: 0, w: it.sizeW || 100, h: it.sizeH || 70 };
     let curScalePct = 100;
 
+    const isMUnit = state.unitMode !== 'px';
+    const mppNow = Number(state.metersPerPx) || 1;
+    const shpMaxSlider = isMUnit ? Math.max(600, Math.round(600 * mppNow)) : 600;
+    const shpMaxInput = isMUnit ? Math.max(3000, Math.round(3000 * mppNow)) : 3000;
+    const toDispLen = pxVal => isMUnit ? round1(pxVal * mppNow) : Math.round(pxVal);
+    const toPxLen = dispVal => isMUnit ? metersToPx(dispVal) : dispVal;
+
     const applyUniformScale = (pct) => {
       if (basePts.length < 2) return;
       curScalePct = Math.max(10, Math.min(1000, Math.round(pct)));
@@ -1830,8 +2083,8 @@ function bindSelectedEditorEvents(it) {
       const nextPts = transformPts(basePts, baseB.cx, baseB.cy, ratio, ratio);
       const nextW = Math.max(1, Math.round(baseB.w * ratio));
       const nextH = Math.max(1, Math.round(baseB.h * ratio));
-      syncRangeInputs('s_sizeW', nextW, 10, 600);
-      syncRangeInputs('s_sizeH', nextH, 10, 600);
+      syncRangeInputs('s_sizeW', toDispLen(nextW), 1, shpMaxSlider);
+      syncRangeInputs('s_sizeH', toDispLen(nextH), 1, shpMaxSlider);
       patch({ points: nextPts, sizeW: nextW, sizeH: nextH });
     };
 
@@ -1851,7 +2104,7 @@ function bindSelectedEditorEvents(it) {
       applyUniformScale(next);
     };
 
-    const resizeShapeAxis = (axis, nextVal) => {
+    const resizeShapeAxis = (axis, nextDispVal) => {
       const cur = state.items[it.id];
       if (!cur) return;
       const pts = toArraySafe(cur.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
@@ -1859,7 +2112,8 @@ function bindSelectedEditorEvents(it) {
       const b = getShapeBounds(pts);
       const curSpan = axis === 'x' ? b.w : b.h;
       if (curSpan < 0.5) return;
-      const ratio = Math.max(1, nextVal) / curSpan;
+      const nextPxVal = Math.max(1, toPxLen(nextDispVal));
+      const ratio = nextPxVal / curSpan;
       const keepAspect = !!byId('s_keepAspect')?.checked;
       const rx = (axis === 'x' || keepAspect) ? ratio : 1;
       const ry = (axis === 'y' || keepAspect) ? ratio : 1;
@@ -1868,8 +2122,8 @@ function bindSelectedEditorEvents(it) {
       const nextW = Math.max(1, Math.round(nb.w));
       const nextH = Math.max(1, Math.round(nb.h));
       if (keepAspect) {
-        if (axis === 'x') syncRangeInputs('s_sizeH', nextH, 10, 600);
-        else syncRangeInputs('s_sizeW', nextW, 10, 600);
+        if (axis === 'x') syncRangeInputs('s_sizeH', toDispLen(nextH), 1, shpMaxSlider);
+        else syncRangeInputs('s_sizeW', toDispLen(nextW), 1, shpMaxSlider);
       }
       basePts = JSON.parse(JSON.stringify(nextPts));
       baseB = nb;
@@ -1877,8 +2131,9 @@ function bindSelectedEditorEvents(it) {
       syncRangeInputs('s_shpScale', 100, 10, 500);
       patch({ points: nextPts, sizeW: nextW, sizeH: nextH });
     };
-    bindRangeNumber('s_sizeW', 10, 600, 1, v => resizeShapeAxis('x', v), 3000);
-    bindRangeNumber('s_sizeH', 10, 600, 1, v => resizeShapeAxis('y', v), 3000);
+    const shpStep = (isMUnit && mppNow < 1) ? 0.5 : 1;
+    bindRangeNumber('s_sizeW', 1, shpMaxSlider, shpStep, v => resizeShapeAxis('x', v), shpMaxInput);
+    bindRangeNumber('s_sizeH', 1, shpMaxSlider, shpStep, v => resizeShapeAxis('y', v), shpMaxInput);
 
     byId('s_name').oninput = e => patch({ name: e.target.value });
     byId('s_shp_showLabel').onchange = e => { const v = e.target.checked; byId('s_shp_lblBox').classList.toggle('hidden', !v); patch({ showLabel: v }); };
@@ -2327,7 +2582,11 @@ export function initUIEvents() {
     if (isPrivate && !roomPwd) { showToast('非公開エリアの入室パスワードを入力してください'); return; }
     let rawId = document.getElementById('newMapIdInput').value.trim().replace(/[^a-zA-Z0-9_-]/g, '');
     if (!rawId) rawId = `area_${Date.now().toString(36)}`;
-    registerMapEntry({ id: rawId, title, desc: document.getElementById('newMapDescInput').value.trim(), createdAt: Date.now(), isPrivate, roomPwd: isPrivate ? roomPwd : '', ownerUid: state.myUid });
+    registerMapEntry({
+      id: rawId, title, desc: document.getElementById('newMapDescInput').value.trim(),
+      createdAt: Date.now(), isPrivate, roomPwd: isPrivate ? roomPwd : '', ownerUid: state.myUid,
+      ...(isGoogleLoggedIn() ? { ownerEmail: state.authUser.email, ownerName: state.authUser.displayName } : {})
+    });
     markRoomUnlocked(rawId);
     document.getElementById('newMapTitleInput').value = ''; document.getElementById('newMapIdInput').value = ''; document.getElementById('newMapDescInput').value = '';
     document.getElementById('newMapPrivateCheck').checked = false; document.getElementById('newMapPwdInput').value = ''; document.getElementById('newMapPwdInput').classList.add('hidden');
@@ -2487,4 +2746,134 @@ export function initUIEvents() {
   on('exportJsonBtn2', 'onclick', exportJson);
   on('importJsonInput', 'onchange', e => { recordHistory(); importJsonFile(e.target.files[0]); e.target.value = ''; });
   on('importJsonInput2', 'onchange', e => { recordHistory(); importJsonFile(e.target.files[0]); e.target.value = ''; });
+
+  // ==================== Googleログイン・作成者権限 ====================
+  hooks.updateAuthUI = updateAuthUI;
+  hooks.renderScaleHud = renderScaleHud;
+  hooks.renderScaleControlsUI = renderScaleControlsUI;
+
+  on('googleAuthBtn', 'onclick', () => {
+    if (isGoogleLoggedIn()) {
+      const u = state.authUser;
+      if (confirm(`${u.displayName || u.email} でログイン中です。\nログアウトして匿名モードに戻りますか？`)) {
+        signOutGoogle();
+      }
+    } else {
+      signInWithGoogle();
+    }
+  });
+
+  on('claimOwnerBtn', 'onclick', () => {
+    const entry = state.mapRegistry[state.roomId];
+    if (!canClaimRoomOwnership(entry)) return;
+    if (!confirm(`あなたのGoogleアカウント（${state.authUser.displayName || state.authUser.email}）を、エリア「${entry.title || entry.id}」の作成者として登録しますか？\n（登録後はあなた以外のユーザーが縮尺基準を変更・削除できなくなります）`)) return;
+    registerMapEntry({
+      ...entry,
+      ownerUid: state.authUser.uid,
+      ownerEmail: state.authUser.email,
+      ownerName: state.authUser.displayName || state.authUser.email
+    });
+    renderOwnerAccessUI();
+    renderScaleControlsUI();
+    showToast('このエリアの作成者として登録しました');
+  });
+
+  // ==================== 単位切替（px ⇄ m）＆縮尺バー設定 ====================
+  const setUnitMode = (mode) => {
+    saveUnitMode(mode);
+    updateUnitUI();
+    showToast(mode === 'px' ? '表示単位を ピクセル (px) に切り替えました' : `表示単位を メートル (1px=${state.metersPerPx || 1}m) に切り替えました`);
+  };
+  on('unitToggleBtn', 'onclick', () => setUnitMode(state.unitMode === 'px' ? 'm' : 'px'));
+  on('panelUnitMBtn', 'onclick', () => setUnitMode('m'));
+  on('panelUnitPxBtn', 'onclick', () => setUnitMode('px'));
+
+  on('mapScaleHud', 'onclick', () => {
+    document.getElementById('tabLayersBtn')?.click();
+    if (window.innerWidth < 768) openMobilePanel();
+    setTimeout(() => {
+      document.getElementById('scaleSettingsSection')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+  });
+
+  const applyAreaMetersPerPx = (val) => {
+    const entry = state.mapRegistry[state.roomId];
+    if (!isRoomOwner(entry)) {
+      showToast('エリアの縮尺基準は作成者のみ変更できます');
+      return;
+    }
+    const num = Math.max(0.1, Math.min(1000, Math.round(Number(val) * 10) / 10));
+    if (!isFinite(num) || num <= 0) { showToast('0.1〜1000の数値を入力してください'); return; }
+    state.metersPerPx = num;
+    saveMeta();
+    renderScaleHud();
+    renderScaleControlsUI();
+    renderAll();
+    renderRightPanel();
+    updateDrawingBanner();
+    showToast(`このエリアの縮尺基準を「1px = ${num}m」に更新しました`);
+  };
+
+  document.querySelectorAll('.mpp-preset-btn').forEach(b => {
+    b.onclick = () => applyAreaMetersPerPx(Number(b.dataset.mpp));
+  });
+  on('areaMppApplyBtn', 'onclick', () => {
+    const inp = document.getElementById('areaMppInput');
+    if (inp) applyAreaMetersPerPx(inp.value);
+  });
+
+  on('scaleHudToggle', 'onchange', e => {
+    state.scaleHud.visible = e.target.checked;
+    saveScaleHud();
+    renderScaleHud();
+  });
+  on('scaleHudMode', 'onchange', e => {
+    state.scaleHud.mode = e.target.value === 'fixed' ? 'fixed' : 'auto';
+    saveScaleHud();
+    renderScaleControlsUI();
+    renderScaleHud();
+  });
+  on('scaleHudFixedInput', 'onchange', e => {
+    const v = Math.max(0.5, Math.min(500000, Number(e.target.value) || 100));
+    state.scaleHud.fixedMeters = v;
+    e.target.value = v;
+    saveScaleHud();
+    renderScaleHud();
+  });
+  document.querySelectorAll('.hud-fixed-preset').forEach(b => {
+    b.onclick = () => {
+      const m = Number(b.dataset.m) || 100;
+      state.scaleHud.mode = 'fixed';
+      state.scaleHud.fixedMeters = m;
+      saveScaleHud();
+      renderScaleControlsUI();
+      renderScaleHud();
+    };
+  });
+  on('addScaleBarObjBtn', 'onclick', addScaleBarObject);
+
+  // 座標表示をメートル単位に自動フォーマット（コンテナのバブル段階でapp.jsの後に反映）
+  if (dom.containerEl) {
+    dom.containerEl.addEventListener('pointermove', e => {
+      const cLbl = document.getElementById('coordLabel');
+      if (!cLbl || state.unitMode === 'px') return;
+      const w = clientToWorld(e.clientX, e.clientY);
+      cLbl.textContent = `X: ${formatMeters(pxToMeters(w.x))}, Y: ${formatMeters(pxToMeters(w.y))}`;
+    });
+  }
+
+  updateAuthUI();
+  updateUnitUI();
+  renderScaleControlsUI();
+  renderScaleHud();
+
+  // ==================== AIマップ相談・自動作図 ====================
+  initAIAssistant({
+    recordHistory,
+    onItemsChanged: () => {
+      updateSelectionBars();
+      renderRightPanel();
+      renderObjectListModal();
+    }
+  });
 }
