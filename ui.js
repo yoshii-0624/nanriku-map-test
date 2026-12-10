@@ -1752,6 +1752,17 @@ export function initUIEvents() {
   on('vertexDupBtn', 'onclick', duplicateSelectedItems);
   on('pointDupBtn', 'onclick', duplicateSelectedItems);
   on('multiDupBtn', 'onclick', duplicateSelectedItems);
+  const deleteSingleSelected = () => {
+    const sel = state.items[state.selectedId];
+    if (!sel) return;
+    recordHistory();
+    deleteItem(sel.id);
+    updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
+    showToast('オブジェクトを削除しました');
+  };
+  on('pointDeleteBtn', 'onclick', deleteSingleSelected);
+  on('vertexDeleteItemBtn', 'onclick', deleteSingleSelected);
+
 
   on('pointMoveToggleBtn', 'onclick', () => {
     state.pointMoveUnlocked = !state.pointMoveUnlocked; updateSelectionBars(); renderAll();
