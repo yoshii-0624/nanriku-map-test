@@ -96,9 +96,30 @@ function getOrCreateLocalUid() {
 }
 
 function loadRecentMap() { try { return JSON.parse(localStorage.getItem('fantasymap_recent_opened') || '{}'); } catch (e) { return {}; } }
+function loadUnitMode() { try { return localStorage.getItem('fantasymap_unit_mode') === 'px' ? 'px' : 'm'; } catch (e) { return 'm'; } }
+function loadScaleHud() {
+  try {
+    const raw = JSON.parse(localStorage.getItem('fantasymap_scale_hud') || 'null');
+    if (raw && typeof raw === 'object') {
+      return {
+        visible: raw.visible !== false,
+        mode: raw.mode === 'fixed' ? 'fixed' : 'auto',
+        fixedMeters: Math.max(0.5, Number(raw.fixedMeters) || 100)
+      };
+    }
+  } catch (e) {}
+  return { visible: true, mode: 'auto', fixedMeters: 100 };
+}
+
+const initialLocalUid = getOrCreateLocalUid();
 
 export const state = {
-  myUid: getOrCreateLocalUid(),
+  localUid: initialLocalUid,
+  myUid: initialLocalUid,
+  authUser: null,
+  unitMode: loadUnitMode(),
+  metersPerPx: 1,
+  scaleHud: loadScaleHud(),
   recentOpened: loadRecentMap(),
   unlockedRooms: {},
   pendingLockRoomId: null,
@@ -130,7 +151,7 @@ export const state = {
     rail: { name: '路線', railStyleId: 'jnr', color: '#1e293b', width: 5, jnr: true, doubleLine: false, tramTriple: false, dash: '', curved: true, showLabel: false, labelSize: 11, labelPosPct: 50, lod: 'wide' },
     station: { name: '駅', style: 'box', labelPos: 'right', major: true, color: '#1e293b', vertical: false, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, fontSize: 11, badges: [], lod: 'wide' },
     road: { name: '道路', roadType: 'expressway', color: '#2da46e', borderColor: '#166534', width: 7, curved: true, showLabel: false, labelSize: 10, labelPosPct: 50, lod: 'wide' },
-　　symbol: { symbolId: 'map_pin', name: '市役所', labelPos: 'right', color: '#ea4335', size: 1.1, fontSize: 12, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, halo: true, haloColor: '#ffffff', haloWidth: 3, lod: 'mid' },
+    symbol: { symbolId: 'map_pin', name: '市役所', labelPos: 'right', color: '#ea4335', size: 1.1, fontSize: 12, rotate: 0, fontId: 'hiragino_kaku', fontWeight: 600, halo: true, haloColor: '#ffffff', haloWidth: 3, lod: 'mid' },
     text: { text: '地名', size: 18, color: '#334155', bold: true, italic: false, vertical: false, halo: true, haloColor: '#ffffff', haloWidth: 4, spacing: 2, rotate: 0, align: 'center', boxWidth: 0, fontId: 'hiragino_kaku', lod: 'wide' },
     shape: { shapeType: 'rect', name: '図形', fillColor: '#93c5fd', fillOpacity: 60, color: '#2563eb', strokeWidth: 2, strokeJoin: 'round', dash: '', sizeW: 100, sizeH: 70, curved: false, lod: 'wide' },
     boundary: { name: '境界線', color: '#94a3b8', width: 2.5, dash: '8 4 2 4', doubleLine: false, curved: true, showLabel: false, labelSize: 10, labelPosPct: 50, lod: 'mid' },
@@ -280,8 +301,93 @@ export function isLodVisible(lod) {
   return true;
 }
 
-export function isRoomOwner(entry) { return !!(entry && (!entry.ownerUid || entry.ownerUid === state.myUid)); }
+export function isGoogleLoggedIn() {
+  return !!(state.authUser && !state.authUser.isAnonymous);
+}
+
+export function isRoomOwner(entry) {
+  if (!entry) return false;
+  if (entry.ownerEmail) {
+    if (!isGoogleLoggedIn()) return false;
+    return (entry.ownerUid && state.authUser.uid === entry.ownerUid)
+      || (state.authUser.email && state.authUser.email === entry.ownerEmail);
+  }
+  return !entry.ownerUid || entry.ownerUid === state.myUid || entry.ownerUid === state.localUid;
+}
+
+export function canClaimRoomOwnership(entry) {
+  return !!(entry && isGoogleLoggedIn() && !entry.ownerEmail);
+}
+
 export function canEnterRoom(entry) { return !entry || !entry.isPrivate || isRoomOwner(entry) || !!state.unlockedRooms[entry.id]; }
+
+export function saveUnitMode(mode) {
+  state.unitMode = mode === 'px' ? 'px' : 'm';
+  try { localStorage.setItem('fantasymap_unit_mode', state.unitMode); } catch (e) {}
+}
+
+export function saveScaleHud() {
+  try { localStorage.setItem('fantasymap_scale_hud', JSON.stringify(state.scaleHud)); } catch (e) {}
+}
+
+export function pxToMeters(px) {
+  return Number(px || 0) * (Number(state.metersPerPx) || 1);
+}
+
+export function metersToPx(m) {
+  const mpp = Number(state.metersPerPx) || 1;
+  return Number(m || 0) / (mpp > 0 ? mpp : 1);
+}
+
+export function formatMeters(m) {
+  const num = Number(m || 0);
+  const abs = Math.abs(num);
+  if (abs >= 1000) {
+    const km = num / 1000;
+    const digits = abs >= 10000 ? 1 : 2;
+    return `${km.toFixed(digits).replace(/\.?0+$/, '')}km`;
+  }
+  return `${round1(num)}m`;
+}
+
+export function formatDistance(px) {
+  if (state.unitMode === 'px') return `${round1(Number(px || 0))}px`;
+  return formatMeters(pxToMeters(px));
+}
+
+export function calcPathLengthPx(pts, closed = false) {
+  const arr = toArraySafe(pts).filter(p => p && isFinite(p.x) && isFinite(p.y));
+  if (arr.length < 2) return 0;
+  let total = 0;
+  for (let i = 1; i < arr.length; i++) {
+    total += Math.hypot(arr[i].x - arr[i - 1].x, arr[i].y - arr[i - 1].y);
+  }
+  if (closed && arr.length >= 3) {
+    total += Math.hypot(arr[0].x - arr[arr.length - 1].x, arr[0].y - arr[arr.length - 1].y);
+  }
+  return total;
+}
+
+const NICE_SCALE_STEPS = [
+  0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500,
+  1000, 2000, 2500, 5000, 10000, 20000, 50000, 100000, 200000, 500000
+];
+
+export function pickNiceScaleMeters(targetPx = 110, zoom = 1, metersPerPx = 1) {
+  const mpp = Number(metersPerPx) || 1;
+  const z = Math.max(0.05, Number(zoom) || 1);
+  const targetMeters = (targetPx / z) * mpp;
+  let best = NICE_SCALE_STEPS[0];
+  let bestRatio = Infinity;
+  for (const step of NICE_SCALE_STEPS) {
+    const ratio = Math.max(step / targetMeters, targetMeters / step);
+    if (ratio < bestRatio) {
+      bestRatio = ratio;
+      best = step;
+    }
+  }
+  return best;
+}
 export function markRoomUnlocked(roomId) {
   state.unlockedRooms[roomId] = true;
   try { sessionStorage.setItem('fantasymap_unlocked_rooms', JSON.stringify(state.unlockedRooms)); } catch (e) {}
@@ -301,6 +407,7 @@ export function getStationBadges(it) {
 }
 
 export function getItemDisplayTitle(it) {
+  if (it.type === 'symbol' && it.isScaleBar) return it.name || `縮尺バー（${formatMeters(it.scaleMeters || 100)}）`;
   if (it.type === 'text') return it.text || '（文字）';
   if (it.type === 'terrain') return it.name || (TERRAIN_TYPES[it.terrainType]?.name || '地形');
   return it.name || LAYER_LABELS[it.type] || it.type;
