@@ -44,20 +44,20 @@
 <body class="bg-slate-100 text-slate-800 h-[100dvh] w-screen overflow-hidden flex flex-col">
 
   <!-- ヘッダー -->
-  <header class="h-12 bg-slate-900 text-white px-2 sm:px-3 flex items-center justify-between gap-1.5 shrink-0 z-30 shadow-md">
-    <div class="flex items-center gap-2 min-w-0">
+  <header class="h-12 bg-slate-900 text-white px-1.5 sm:px-3 flex items-center justify-between gap-1 sm:gap-1.5 shrink-0 z-30 shadow-md">
+    <div class="hidden lg:flex items-center gap-2 min-w-0">
       <div class="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-emerald-400 flex items-center justify-center font-black text-xs shadow shrink-0">地</div>
-      <div class="leading-tight truncate hidden lg:block">
+      <div class="leading-tight truncate">
         <div class="font-bold text-sm tracking-tight truncate">空想地図 作成エディタ</div>
         <div class="text-[10px] text-slate-400">エリア分割・ベジェ曲線・図形・グループ化・リアルタイム共有</div>
       </div>
     </div>
 
-    <div class="flex items-center gap-1 bg-slate-800 border border-slate-700 rounded-lg px-1.5 sm:px-2 py-1 min-w-0">
+    <div class="flex items-center gap-1 bg-slate-800 border border-slate-700 rounded-lg px-1.5 sm:px-2 py-1 min-w-0 flex-1 sm:flex-initial max-w-[56vw] sm:max-w-[260px]">
       <button id="syncStatusBtn" type="button" class="flex items-center gap-1 shrink-0 p-0.5 rounded hover:bg-slate-700" title="オンライン同期状態">
         <span id="syncDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
       </button>
-      <button id="openMapListBtn" type="button" class="flex items-center gap-1 text-xs font-bold text-white hover:text-indigo-300 truncate max-w-[105px] sm:max-w-[200px]">
+      <button id="openMapListBtn" type="button" class="flex items-center gap-1 text-xs font-bold text-white hover:text-indigo-300 truncate min-w-0 flex-1">
         <span id="currentMapLockBadge" class="hidden text-[10px] shrink-0">🔒</span>
         <span id="currentMapTitle" class="truncate">南陸・メイン</span>
         <svg class="w-3.5 h-3.5 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg>
@@ -66,9 +66,9 @@
     </div>
 
     <div class="flex items-center gap-1 shrink-0">
-      <button id="googleAuthBtn" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-slate-600 text-[10px] sm:text-[11px] font-bold text-slate-100 max-w-[115px] sm:max-w-[150px]" title="Googleアカウントでログイン（スマホ・PC間で作成者権限を引き継ぎ）">
+      <button id="googleAuthBtn" type="button" class="inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-slate-600 text-[10px] sm:text-[11px] font-bold text-slate-100 max-w-[36px] sm:max-w-[150px]" title="Googleアカウントでログイン（スマホ・PC間で作成者権限を引き継ぎ）">
         <span id="googleAuthAvatar" class="w-4 h-4 rounded-full bg-white text-slate-800 flex items-center justify-center text-[9px] font-black shrink-0 overflow-hidden">G</span>
-        <span id="googleAuthLabel" class="truncate">ログイン</span>
+        <span id="googleAuthLabel" class="hidden sm:inline truncate">ログイン</span>
       </button>
       <button id="undoBtn" type="button" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 disabled:opacity-40" title="元に戻す (Ctrl+Z)">↩</button>
       <button id="redoBtn" type="button" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 disabled:opacity-40" title="やり直す (Ctrl+Y)">↪</button>
@@ -252,7 +252,7 @@
         </div>
 
         <!-- 画面常時表示の縮尺バー（HUD） -->
-        <button id="mapScaleHud" type="button" title="タップして単位・縮尺設定を開く" class="absolute bottom-14 right-2 md:bottom-3 md:right-3 z-20 bg-white/92 backdrop-blur border border-slate-300 rounded-xl px-2.5 py-1.5 shadow-md hover:border-indigo-400 transition flex flex-col items-center gap-0.5 cursor-pointer">
+        <button id="mapScaleHud" type="button" title="タップして単位・縮尺設定を開く" class="absolute top-2 right-2 md:top-auto md:bottom-3 md:right-3 z-20 bg-white/92 backdrop-blur border border-slate-300 rounded-xl px-2 py-1 shadow-md hover:border-indigo-400 transition flex flex-col items-center gap-0.5 cursor-pointer">
           <div id="scaleHudLabels" class="flex items-center justify-between text-[9px] font-mono font-bold text-slate-700 leading-none"></div>
           <div id="scaleHudBar" class="h-2 border border-slate-800 flex overflow-hidden rounded-[1px]"></div>
           <div id="scaleHudMeta" class="text-[8px] text-slate-500 font-semibold leading-none mt-0.5">1px=1m・自動</div>
@@ -531,9 +531,9 @@
   </div>
 
   <!-- エリア一覧モーダル -->
-  <div id="mapListModal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-3">
-    <div class="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[88vh] flex flex-col overflow-hidden">
-      <div class="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+  <div id="mapListModal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl w-full max-w-sm sm:max-w-md max-h-[76dvh] flex flex-col overflow-hidden">
+      <div class="px-3.5 py-2.5 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
         <div>
           <div class="font-bold text-sm text-slate-800">エリア（マップ）切替・管理</div>
           <div class="text-[10px] text-slate-500">最近開いた順に並びます。編集ボタンから名前・メモ・IDを変更できます</div>
