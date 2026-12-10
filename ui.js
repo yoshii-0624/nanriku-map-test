@@ -1060,6 +1060,8 @@ function ensurePassThroughStyle() {
   document.head.appendChild(st);
 }
 
+let returnToolAfterLongPress = null;
+
 export function syncCanvasPointerMode() {
   ensurePassThroughStyle();
   if (!dom.svgEl) return;
@@ -1665,6 +1667,10 @@ function renderSelectedEditorHTML(it) {
 
     const cats = getAllCategories();
   return `
+    ${returnToolAfterLongPress ? `
+      <button id="returnPrevToolBtn" type="button" class="w-full py-1.5 px-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] shadow-xs">
+        ← ${esc(LAYER_LABELS[returnToolAfterLongPress] || returnToolAfterLongPress)}ツールに戻る
+      </button>` : ''}
     <div class="flex items-center justify-between pb-1.5 border-b border-slate-200">
       <span class="font-bold text-indigo-700">選択中の編集</span>
       <button id="deselectBtn" class="text-[11px] text-slate-500 hover:text-slate-800">選択解除</button>
@@ -1689,7 +1695,17 @@ function bindSelectedEditorEvents(it) {
     updateSelectionBars();
   };
   const byId = id => document.getElementById(id);
-  byId('deselectBtn').onclick = () => { setSelectionIds([]); updateSelectionBars(); renderAll(); renderRightPanel(); };
+  if (byId('returnPrevToolBtn')) {
+    byId('returnPrevToolBtn').onclick = () => {
+      const prev = returnToolAfterLongPress;
+      returnToolAfterLongPress = null;
+      if (prev) {
+        hooks.setTool(prev);
+        syncCanvasPointerMode();
+      }
+    };
+  }
+  byId('deselectBtn').onclick = () => { returnToolAfterLongPress = null; setSelectionIds([]); updateSelectionBars(); renderAll(); renderRightPanel(); };
   byId('duplicateSelectedBtn').onclick = duplicateSelectedItems;
   byId('deleteSelectedBtn').onclick = () => { recordHistory(); deleteItem(it.id); };
   byId('zFrontBtn').onclick = () => moveZOrder(state.items[it.id], 'front');
@@ -2023,6 +2039,101 @@ export function initUIEvents() {
         lastTapTime = now;
       }
     });
+
+    // 描画ツール中に既存オブジェクトを長押し（0.45秒）で一時的に選択モードへ切替
+    let lpTimer = null;
+    let lpStartX = 0, lpStartY = 0;
+    let lpPointerId = null;
+    let lpHandled = false;
+    let lpDrawingLenBefore = 0;
+
+    const clearLongPress = () => {
+      if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+      lpPointerId = null;
+    };
+
+    const pickItemIdAtClientPoint = (cx, cy) => {
+      const hadPass = dom.svgEl.classList.contains('tool-pass-through');
+      if (hadPass) dom.svgEl.classList.remove('tool-pass-through');
+      let foundId = null;
+      try {
+        const els = document.elementsFromPoint ? document.elementsFromPoint(cx, cy) : [document.elementFromPoint(cx, cy)];
+        for (const el of els) {
+          if (!el || !dom.svgEl.contains(el)) continue;
+          const hit = el.closest?.('[data-shape-id], [data-item-id], [data-id]');
+          const id = hit?.getAttribute('data-shape-id') || hit?.getAttribute('data-item-id') || hit?.getAttribute('data-id');
+          if (id && state.items[id]) { foundId = id; break; }
+        }
+      } finally {
+        if (hadPass) dom.svgEl.classList.add('tool-pass-through');
+      }
+      return foundId;
+    };
+
+    dom.svgEl.addEventListener('pointerdown', e => {
+      clearLongPress();
+      lpHandled = false;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (['select', 'pan', 'image'].includes(state.tool) || state.eyedropperCallback) return;
+
+      lpPointerId = e.pointerId;
+      lpStartX = e.clientX;
+      lpStartY = e.clientY;
+      lpDrawingLenBefore = state.drawingPoints.length;
+
+      lpTimer = setTimeout(() => {
+        lpTimer = null;
+        const foundId = pickItemIdAtClientPoint(lpStartX, lpStartY);
+        if (!foundId) return;
+
+        lpHandled = true;
+        if (state.drawingPoints.length > lpDrawingLenBefore) {
+          state.drawingPoints.length = lpDrawingLenBefore;
+          updateDrawingBanner();
+          renderDraftLayer();
+        }
+        const prevTool = state.tool;
+        returnToolAfterLongPress = prevTool;
+        hooks.setTool('select');
+        selectWithGroupAwareness(foundId, false);
+        syncCanvasPointerMode();
+        updateSelectionBars();
+        renderAll();
+        renderRightPanel();
+        renderObjectListModal();
+        try { navigator.vibrate?.(25); } catch (_) {}
+        const title = getItemDisplayTitle(state.items[foundId]);
+        showToast(`長押しで「${title}」を選択しました（右パネルから${LAYER_LABELS[prevTool] || prevTool}に戻れます）`, 3200);
+      }, 450);
+    }, true);
+
+    dom.svgEl.addEventListener('pointermove', e => {
+      if (!lpTimer || e.pointerId !== lpPointerId) return;
+      if (Math.hypot(e.clientX - lpStartX, e.clientY - lpStartY) > 8) clearLongPress();
+    }, true);
+
+    dom.svgEl.addEventListener('pointercancel', clearLongPress, true);
+
+    dom.svgEl.addEventListener('pointerup', e => {
+      clearLongPress();
+      if (lpHandled) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setTimeout(() => { lpHandled = false; }, 120);
+      }
+    }, true);
+
+    dom.svgEl.addEventListener('click', e => {
+      if (lpHandled) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        lpHandled = false;
+      }
+    }, true);
+
+    dom.svgEl.addEventListener('contextmenu', e => {
+      if (lpHandled || lpTimer) e.preventDefault();
+    });
   }
   on('vModeShiftBtn', 'onclick', () => { hooks.setVertexMode('shift'); showToast('ドラッグして丸ごと移動できます'); });
   on('vModeAddBtn', 'onclick', () => { hooks.setVertexMode('add'); showToast('線の上をタップして頂点を追加'); });
@@ -2227,6 +2338,7 @@ export function initUIEvents() {
 
   syncCanvasPointerMode();
   document.querySelectorAll('.tool-btn').forEach(b => b.onclick = () => {
+    returnToolAfterLongPress = null;
     hooks.setTool(b.dataset.tool);
     syncCanvasPointerMode();
     if (b.dataset.tool === 'image') {
