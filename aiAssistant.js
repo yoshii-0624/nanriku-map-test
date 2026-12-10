@@ -7,8 +7,7 @@ import { createShapePoints } from "./geometry.js";
 import { saveItemsBatch, deleteItemsBatch } from "./storage.js";
 import { renderAll } from "./render.js";
 
-// ★ Cloudflare Workers をデプロイ後、ここに URL（例: "https://map-ai.xxxx.workers.dev"）を入れると
-//   サイトを開いた全員が設定不要ですぐ AI 機能を使えます。
+const DEFAULT_WORKER_URL = "https://nanriku-map.jicunjunji83.workers.dev";
 const DEFAULT_WORKER_URL = "";
 const STORAGE_KEY_URL = "nanriku_ai_worker_url";
 
