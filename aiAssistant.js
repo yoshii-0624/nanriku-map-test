@@ -8,7 +8,6 @@ import { saveItemsBatch, deleteItemsBatch } from "./storage.js";
 import { renderAll } from "./render.js";
 
 const DEFAULT_WORKER_URL = "https://nanriku-map.jicunjunji83.workers.dev";
-const DEFAULT_WORKER_URL = "";
 const STORAGE_KEY_URL = "nanriku_ai_worker_url";
 
 let chatHistory = [];
