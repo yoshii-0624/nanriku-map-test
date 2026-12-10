@@ -322,7 +322,7 @@ export function updateSelectionBars() {
     shiftBtn.className = cls(state.vertexMode === 'shift', 'bg-sky-600 text-white shadow', isShape ? 'order-1' : 'order-3');
     moveBtn.className  = cls(state.vertexMode === 'move',  'bg-indigo-600 text-white shadow', isShape ? 'order-2' : 'order-1');
     if (curveBtn) {
-      curveBtn.style.display = sel.curved ? '' : 'none';
+      curveBtn.style.display = (sel.curved || isShape) ? '' : 'none';
       curveBtn.className = cls(state.vertexMode === 'curve', 'bg-orange-500 text-white shadow', isShape ? 'order-3' : 'order-2');
     }
     document.getElementById('vModeAddBtn').className = cls(state.vertexMode === 'add',    'bg-emerald-600 text-white shadow', 'order-4');
@@ -1027,7 +1027,7 @@ function bindTextControls(prefix, obj, onPatch, onRerender) {
 export function renderRightPanel() {
   const panel = document.getElementById('panelProps');
   if (!panel) return;
-   if (state.tool === 'image') {
+  if (state.tool === 'image') {
     const imgs = Object.values(state.items)
       .filter(it => it.type === 'image')
       .sort((a, b) => (b.isBase ? 1 : 0) - (a.isBase ? 1 : 0) || (b.zIndex || 0) - (a.zIndex || 0));
@@ -1154,7 +1154,6 @@ export function renderRightPanel() {
     });
     return;
   }
-
 
   if (state.tool === 'select' && state.selectedIds.length >= 2) {
     const hasGroup = state.selectedIds.some(id => !!state.items[id]?.groupId);
@@ -1505,9 +1504,30 @@ function renderSelectedEditorHTML(it) {
         </div>` : ''}
       ${renderLodSelect('s_lod', it.lod||'mid')}`;
   } else if (it.type === 'text') body = renderTextControls('s', it, true);
-  else if (it.type === 'shape') body = `
+  else if (it.type === 'shape') {
+    const shpPts = toArraySafe(it.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
+    const shpXs = shpPts.map(p => p.x), shpYs = shpPts.map(p => p.y);
+    const curW = shpPts.length >= 2 ? Math.max(1, Math.round(Math.max(...shpXs) - Math.min(...shpXs))) : (it.sizeW || 100);
+    const curH = shpPts.length >= 2 ? Math.max(1, Math.round(Math.max(...shpYs) - Math.min(...shpYs))) : (it.sizeH || 70);
+    body = `
     ${renderShapeTypeSelect('s_shapeType', it.shapeType || 'rect')}
-    <label class="block"><span class="text-slate-500">図形の名前</span><input id="s_name" value="${esc(it.name || '')}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
+    <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+      ${renderRangeNumber('s_shpScale', '拡大・縮小（縦横比維持）', 100, 10, 500, 1, '%', 1000)}
+      <div class="flex gap-1">
+        <button type="button" id="s_shpScaleMinus" class="flex-1 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded font-semibold text-[11px]">-10%</button>
+        <button type="button" id="s_shpScaleReset" class="flex-1 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded font-semibold text-[11px]">100%</button>
+        <button type="button" id="s_shpScalePlus" class="flex-1 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded font-semibold text-[11px]">+10%</button>
+      </div>
+      <div class="grid grid-cols-2 gap-2 pt-1 border-t border-slate-200">
+        ${renderRangeNumber('s_sizeW', '横の長さ（幅）', curW, 10, 600, 1, 'px', 3000)}
+        ${renderRangeNumber('s_sizeH', '縦の長さ（高さ）', curH, 10, 600, 1, 'px', 3000)}
+      </div>
+      <label class="flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-slate-600">
+        <input id="s_keepAspect" type="checkbox" class="accent-indigo-600"/>
+        <span>幅・高さ変更時に縦横比を固定</span>
+      </label>
+    </div>
+    <label class="block"><span class="text-slate-500">図形の名前（ダブルクリックでも入力可）</span><input id="s_name" value="${esc(it.name || '')}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
       <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-700"><input id="s_shp_showLabel" type="checkbox" ${it.showLabel?'checked':''} class="accent-indigo-600"/><span>図形の中央に名前を表示</span></label>
       <div id="s_shp_lblBox" class="${it.showLabel?'':'hidden'} pt-1">
@@ -1527,6 +1547,7 @@ function renderSelectedEditorHTML(it) {
     </select>
     ${renderLodSelect('s_lod', it.lod || 'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線（ベジェ）</span></label>`;
+  }
   else if (it.type === 'image') body = `
     <label class="flex items-center gap-2 p-2 rounded-lg ${it.isBase ? 'bg-amber-50 border-amber-300 text-amber-900' : 'bg-slate-50 border-slate-200 text-slate-700'} border cursor-pointer font-bold">
       <input id="s_isBase" type="checkbox" ${it.isBase ? 'checked' : ''} class="accent-amber-600"/>
@@ -1679,6 +1700,98 @@ function bindSelectedEditorEvents(it) {
         showToast('図形の形を変更しました');
       };
     }
+    const getShapeBounds = (pts) => {
+      const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+      const minX = Math.min(...xs), maxX = Math.max(...xs);
+      const minY = Math.min(...ys), maxY = Math.max(...ys);
+      return { cx: (minX + maxX) / 2, cy: (minY + maxY) / 2, w: maxX - minX, h: maxY - minY };
+    };
+    const scaleHandleXY = (h, p, cx, cy, rx, ry) => {
+      if (!h) return h;
+      const nh = { ...h };
+      if (typeof nh.dx === 'number') nh.dx = round1(nh.dx * rx);
+      if (typeof nh.dy === 'number') nh.dy = round1(nh.dy * ry);
+      if (typeof nh.x === 'number' && typeof nh.y === 'number') {
+        const isAbs = Math.hypot(p.x, p.y) > 50 && Math.hypot(nh.x - p.x, nh.y - p.y) < Math.hypot(nh.x, nh.y);
+        nh.x = isAbs ? round1(cx + (nh.x - cx) * rx) : round1(nh.x * rx);
+        nh.y = isAbs ? round1(cy + (nh.y - cy) * ry) : round1(nh.y * ry);
+      }
+      return nh;
+    };
+    const transformPts = (pts, cx, cy, rx, ry) => pts.map(p => ({
+      ...p,
+      x: round1(cx + (p.x - cx) * rx),
+      y: round1(cy + (p.y - cy) * ry),
+      ...(p.hIn ? { hIn: scaleHandleXY(p.hIn, p, cx, cy, rx, ry) } : {}),
+      ...(p.hOut ? { hOut: scaleHandleXY(p.hOut, p, cx, cy, rx, ry) } : {})
+    }));
+    const syncRangeInputs = (id, val, min, max) => {
+      const rEl = byId(id), nEl = byId(`${id}_num`);
+      if (nEl) nEl.value = Math.round(val);
+      if (rEl) rEl.value = Math.max(min, Math.min(max, Math.round(val)));
+    };
+
+    let basePts = JSON.parse(JSON.stringify(toArraySafe(it.points).filter(p => p && isFinite(p.x) && isFinite(p.y))));
+    let baseB = basePts.length >= 2 ? getShapeBounds(basePts) : { cx: 0, cy: 0, w: it.sizeW || 100, h: it.sizeH || 70 };
+    let curScalePct = 100;
+
+    const applyUniformScale = (pct) => {
+      if (basePts.length < 2) return;
+      curScalePct = Math.max(10, Math.min(1000, Math.round(pct)));
+      const ratio = curScalePct / 100;
+      const nextPts = transformPts(basePts, baseB.cx, baseB.cy, ratio, ratio);
+      const nextW = Math.max(1, Math.round(baseB.w * ratio));
+      const nextH = Math.max(1, Math.round(baseB.h * ratio));
+      syncRangeInputs('s_sizeW', nextW, 10, 600);
+      syncRangeInputs('s_sizeH', nextH, 10, 600);
+      patch({ points: nextPts, sizeW: nextW, sizeH: nextH });
+    };
+
+    bindRangeNumber('s_shpScale', 10, 500, 1, v => applyUniformScale(v), 1000);
+    if (byId('s_shpScaleMinus')) byId('s_shpScaleMinus').onclick = () => {
+      const next = Math.max(10, curScalePct - 10);
+      syncRangeInputs('s_shpScale', next, 10, 500);
+      applyUniformScale(next);
+    };
+    if (byId('s_shpScaleReset')) byId('s_shpScaleReset').onclick = () => {
+      syncRangeInputs('s_shpScale', 100, 10, 500);
+      applyUniformScale(100);
+    };
+    if (byId('s_shpScalePlus')) byId('s_shpScalePlus').onclick = () => {
+      const next = Math.min(1000, curScalePct + 10);
+      syncRangeInputs('s_shpScale', next, 10, 500);
+      applyUniformScale(next);
+    };
+
+    const resizeShapeAxis = (axis, nextVal) => {
+      const cur = state.items[it.id];
+      if (!cur) return;
+      const pts = toArraySafe(cur.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
+      if (pts.length < 2) return;
+      const b = getShapeBounds(pts);
+      const curSpan = axis === 'x' ? b.w : b.h;
+      if (curSpan < 0.5) return;
+      const ratio = Math.max(1, nextVal) / curSpan;
+      const keepAspect = !!byId('s_keepAspect')?.checked;
+      const rx = (axis === 'x' || keepAspect) ? ratio : 1;
+      const ry = (axis === 'y' || keepAspect) ? ratio : 1;
+      const nextPts = transformPts(pts, b.cx, b.cy, rx, ry);
+      const nb = getShapeBounds(nextPts);
+      const nextW = Math.max(1, Math.round(nb.w));
+      const nextH = Math.max(1, Math.round(nb.h));
+      if (keepAspect) {
+        if (axis === 'x') syncRangeInputs('s_sizeH', nextH, 10, 600);
+        else syncRangeInputs('s_sizeW', nextW, 10, 600);
+      }
+      basePts = JSON.parse(JSON.stringify(nextPts));
+      baseB = nb;
+      curScalePct = 100;
+      syncRangeInputs('s_shpScale', 100, 10, 500);
+      patch({ points: nextPts, sizeW: nextW, sizeH: nextH });
+    };
+    bindRangeNumber('s_sizeW', 10, 600, 1, v => resizeShapeAxis('x', v), 3000);
+    bindRangeNumber('s_sizeH', 10, 600, 1, v => resizeShapeAxis('y', v), 3000);
+
     byId('s_name').oninput = e => patch({ name: e.target.value });
     byId('s_shp_showLabel').onchange = e => { const v = e.target.checked; byId('s_shp_lblBox').classList.toggle('hidden', !v); patch({ showLabel: v }); };
     bindRangeNumber('s_shp_labelSize', 8, 48, 1, v => patch({ labelSize: v }), 120);
@@ -1744,7 +1857,94 @@ export function initUIEvents() {
 
   on('syncStatusBtn', 'onclick', () => showToast(state.syncDetail, 4000));
   on('vModeMoveBtn', 'onclick', () => { hooks.setVertexMode('move'); showToast('丸（○）をドラッグして頂点・端点を移動できます'); });
-  on('vModeCurveBtn', 'onclick', () => { hooks.setVertexMode('curve'); showToast('オレンジの□で傾き調整（同じ線の別頂点もそのまま連続調整できます）'); });
+  on('vModeCurveBtn', 'onclick', () => {
+    const sel = state.items[state.selectedId];
+    if (sel && !sel.curved) {
+      recordHistory();
+      sel.curved = true;
+      saveItem({ ...sel, curved: true });
+      renderAll(); renderRightPanel();
+    }
+    hooks.setVertexMode('curve');
+    showToast('オレンジの□で傾き調整（同じ図形・線の別頂点もそのまま連続調整できます）');
+  });
+
+  // 図形ダブルクリック（スマホはダブルタップ）でパワポ風テキスト入力
+  const openShapeTextInput = (it, fallbackX, fallbackY) => {
+    document.getElementById('shapeInlineTextInput')?.remove();
+    const rect = dom.svgEl?.getBoundingClientRect();
+    let left = fallbackX, top = fallbackY;
+    const pts = toArraySafe(it.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
+    if (rect && pts.length >= 2) {
+      const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+      const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+      const cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+      left = rect.left + cx * state.zoom + state.panX;
+      top = rect.top + cy * state.zoom + state.panY;
+    }
+    const inp = document.createElement('input');
+    inp.id = 'shapeInlineTextInput';
+    inp.type = 'text';
+    inp.value = it.name || '';
+    inp.placeholder = '図形内の文字を入力...';
+    inp.className = 'fixed z-50 px-2.5 py-1.5 rounded-lg border-2 border-indigo-500 bg-white/95 text-slate-900 font-bold text-xs shadow-xl focus:outline-none text-center';
+    inp.style.width = '180px';
+    inp.style.left = `${Math.max(12, Math.min(window.innerWidth - 192, left - 90))}px`;
+    inp.style.top = `${Math.max(56, Math.min(window.innerHeight - 52, top - 18))}px`;
+    document.body.appendChild(inp);
+    inp.focus();
+    inp.select();
+
+    let done = false;
+    const commit = (apply) => {
+      if (done) return;
+      done = true;
+      const val = inp.value;
+      inp.remove();
+      if (!apply) return;
+      const latest = state.items[it.id];
+      if (!latest) return;
+      recordHistory();
+      saveItem({ ...latest, name: val, showLabel: val.trim() !== '' });
+      renderAll(); renderRightPanel(); renderObjectListModal();
+    };
+    inp.onkeydown = ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); commit(true); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); commit(false); }
+    };
+    inp.onblur = () => commit(true);
+  };
+
+  const findShapeFromEvent = (e) => {
+    const el = e.target?.closest?.('[data-shape-id], [data-id], [data-item-id]');
+    const id = el?.getAttribute('data-shape-id') || el?.getAttribute('data-id') || el?.getAttribute('data-item-id')
+      || (state.tool === 'select' ? state.selectedId : null);
+    const it = id ? state.items[id] : null;
+    return (it && it.type === 'shape') ? it : null;
+  };
+
+  if (dom.svgEl) {
+    dom.svgEl.addEventListener('dblclick', e => {
+      const shp = findShapeFromEvent(e);
+      if (!shp) return;
+      e.preventDefault(); e.stopPropagation();
+      openShapeTextInput(shp, e.clientX, e.clientY);
+    });
+    let lastTapId = null, lastTapTime = 0;
+    dom.svgEl.addEventListener('pointerup', e => {
+      if (e.pointerType !== 'touch') return;
+      const shp = findShapeFromEvent(e);
+      if (!shp) { lastTapId = null; return; }
+      const now = Date.now();
+      if (lastTapId === shp.id && now - lastTapTime < 350) {
+        lastTapId = null;
+        openShapeTextInput(shp, e.clientX, e.clientY);
+      } else {
+        lastTapId = shp.id;
+        lastTapTime = now;
+      }
+    });
+  }
   on('vModeShiftBtn', 'onclick', () => { hooks.setVertexMode('shift'); showToast('ドラッグして丸ごと移動できます'); });
   on('vModeAddBtn', 'onclick', () => { hooks.setVertexMode('add'); showToast('線の上をタップして頂点を追加'); });
   on('vModeDelBtn', 'onclick', () => { hooks.setVertexMode('delete'); showToast('消したい頂点をタップ'); });
@@ -1762,7 +1962,6 @@ export function initUIEvents() {
   };
   on('pointDeleteBtn', 'onclick', deleteSingleSelected);
   on('vertexDeleteItemBtn', 'onclick', deleteSingleSelected);
-
 
   on('pointMoveToggleBtn', 'onclick', () => {
     state.pointMoveUnlocked = !state.pointMoveUnlocked; updateSelectionBars(); renderAll();
@@ -1960,6 +2159,74 @@ export function initUIEvents() {
   on('zoomInBtn', 'onclick', () => { state.zoom = Math.min(12, state.zoom * 1.25); updateViewport(); renderDraftLayer(); });
   on('zoomOutBtn', 'onclick', () => { state.zoom = Math.max(0.15, state.zoom / 1.25); updateViewport(); renderDraftLayer(); });
   on('resetViewBtn', 'onclick', () => { state.zoom = 1; state.panX = 200; state.panY = 180; updateViewport(); renderDraftLayer(); });
+
+  // ズーム倍率（- 100% +）の数値部分を鉛筆付きで直接入力可能にする
+  (() => {
+    const zoomOutEl = document.getElementById('zoomOutBtn');
+    const zoomInEl = document.getElementById('zoomInBtn');
+    const zoomLabelEl = document.getElementById('zoomLabel')
+      || (zoomOutEl && zoomOutEl.nextElementSibling !== zoomInEl ? zoomOutEl.nextElementSibling : null);
+    if (!zoomLabelEl || zoomLabelEl.dataset.zoomEditable) return;
+    zoomLabelEl.dataset.zoomEditable = '1';
+
+    const wrap = document.createElement('button');
+    wrap.type = 'button';
+    wrap.id = 'zoomCustomEditBtn';
+    wrap.title = 'タップして表示倍率（%）を直接入力';
+    wrap.className = 'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md hover:bg-indigo-50 border border-transparent hover:border-indigo-200 transition cursor-pointer';
+    zoomLabelEl.parentNode.insertBefore(wrap, zoomLabelEl);
+
+    const pencil = document.createElement('span');
+    pencil.className = 'text-[10px] opacity-75 leading-none';
+    pencil.textContent = '✏️';
+    wrap.appendChild(pencil);
+    wrap.appendChild(zoomLabelEl);
+
+    wrap.onclick = () => {
+      if (wrap.parentNode.querySelector('#zoomCustomInputWrap')) return;
+      const inputWrap = document.createElement('span');
+      inputWrap.id = 'zoomCustomInputWrap';
+      inputWrap.className = 'inline-flex items-center gap-0.5 px-1 py-0.5 rounded-md bg-white border border-indigo-400 shadow-xs';
+      const curPct = Math.round((state.zoom || 1) * 100);
+      inputWrap.innerHTML = `
+        <span class="text-[10px] opacity-75">✏️</span>
+        <input id="zoomCustomInput" type="number" min="15" max="1200" step="1" value="${curPct}" class="w-12 text-center font-mono text-[11px] font-bold text-slate-800 bg-transparent focus:outline-none" />
+        <span class="text-[10px] font-bold text-slate-500">%</span>`;
+      wrap.classList.add('hidden');
+      wrap.parentNode.insertBefore(inputWrap, wrap.nextSibling);
+
+      const inp = inputWrap.querySelector('#zoomCustomInput');
+      inp.focus();
+      inp.select();
+
+      let finished = false;
+      const finish = (apply) => {
+        if (finished) return;
+        finished = true;
+        const raw = parseFloat(inp.value);
+        inputWrap.remove();
+        wrap.classList.remove('hidden');
+        if (!apply || !isFinite(raw)) return;
+        const clampedPct = Math.max(15, Math.min(1200, Math.round(raw)));
+        const prevZoom = state.zoom || 1;
+        const nextZoom = clampedPct / 100;
+        const rect = dom.svgEl?.getBoundingClientRect();
+        if (rect) {
+          const cx = rect.width / 2, cy = rect.height / 2;
+          state.panX = cx - (cx - state.panX) * (nextZoom / prevZoom);
+          state.panY = cy - (cy - state.panY) * (nextZoom / prevZoom);
+        }
+        state.zoom = nextZoom;
+        updateViewport();
+        renderDraftLayer();
+      };
+      inp.onkeydown = ev => {
+        if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+      };
+      inp.onblur = () => finish(true);
+    };
+  })();
   on('snapToggleBtn', 'onclick', () => hooks.toggleSnap());
 
   on('tabPropsBtn', 'onclick', () => {
