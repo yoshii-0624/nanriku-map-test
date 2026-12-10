@@ -745,11 +745,28 @@ function buildScaleBarSvgGroup({
 export function renderScaleHud() {
   const hud = document.getElementById('mapScaleHud');
   if (!hud) return;
-  if (!state.scaleHud || !state.scaleHud.visible) {
+  const isMobile = window.innerWidth < 768;
+  const rp = document.getElementById('rightPanel');
+  const rpOpen = !!(rp && !rp.classList.contains('hidden'));
+
+  // スマホで設定パネルを「広げる」で展開中は、画面を広く見せるため縮尺バーを自動非表示
+  if (!state.scaleHud || !state.scaleHud.visible || (isMobile && rpOpen && runtime.mobilePanelExpanded)) {
     hud.classList.add('hidden');
     return;
   }
   hud.classList.remove('hidden');
+
+  // スマホ時は下部コントロールバー（および下パネル）のすぐ上に自動連動配置
+  if (isMobile) {
+    const ctrlBar = document.getElementById('bottomControlBar');
+    const toggleBtn = document.getElementById('toggleRightPanelBtn');
+    const ctrlH = ctrlBar ? ctrlBar.offsetHeight : 0;
+    const toggleH = (toggleBtn && !toggleBtn.classList.contains('hidden')) ? toggleBtn.offsetHeight : 0;
+    const offsetBottom = Math.max(ctrlH, toggleH, 36) + 14;
+    hud.style.bottom = `${offsetBottom}px`;
+  } else {
+    hud.style.bottom = '';
+  }
 
   const mpp = Number(state.metersPerPx) || 1;
   const z = Math.max(0.05, Number(state.zoom) || 1);
