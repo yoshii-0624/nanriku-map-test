@@ -4,7 +4,7 @@ import {
   setSelectionIds, toArraySafe, getRailStylePatch, normalizeHex, getItemDisplayTitle
 } from "./state.js";
 import { createShapePoints } from "./geometry.js";
-import { saveItemsBatch, deleteItemsBatch } from "./storage.js";
+import { saveItemsBatch, deleteItemsBatch, canEditCurrentRoom } from "./storage.js";
 import { renderAll } from "./render.js";
 
 // ★ Cloudflare Workers をデプロイ後、ここに URL（例: "https://map-ai.xxxx.workers.dev"）を入れると
@@ -491,11 +491,14 @@ async function sendPromptToAI(promptText) {
       return;
     }
 
-    const reply = String(data.reply || "完了しました。");
+    let reply = String(data.reply || "完了しました。");
     const rawItems = Array.isArray(data.items) ? data.items : [];
-    const created = normalizeGeneratedItems(rawItems, data.category || "");
+    let created = normalizeGeneratedItems(rawItems, data.category || "");
 
-    if (created.length > 0) {
+    if (created.length > 0 && !canEditCurrentRoom()) {
+      created = [];
+      reply += "\n\n🔒 現在は閲覧専用モード（編集ロック中）のため、地図への自動配置は行いませんでした。画面上部の「閲覧専用」バナーから編集パスワードを入力すると配置できます。";
+    } else if (created.length > 0) {
       callbacks.recordHistory?.();
       created.forEach(it => { state.items[it.id] = it; });
       saveItemsBatch(created);
