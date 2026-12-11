@@ -11,10 +11,38 @@ import { renderAll } from "./render.js";
 //   サイトを開いた全員が設定不要ですぐ AI 機能を使えます。
 const DEFAULT_WORKER_URL = "https://nanriku-map.jicunjunji83.workers.dev";
 const STORAGE_KEY_URL = "nanriku_ai_worker_url";
+const STORAGE_KEY_CHAT_PREFIX = "nanriku_ai_chat_v1_";
+const MAX_SAVED_MESSAGES = 40;
 
 let chatHistory = [];
+let loadedRoomId = null;
 let isBusy = false;
 let currentAbortController = null;
+
+function getChatStorageKey(roomId = state.roomId) {
+  return `${STORAGE_KEY_CHAT_PREFIX}${roomId || "default"}`;
+}
+
+function saveChatHistoryToLocal() {
+  try {
+    const trimmed = chatHistory.slice(-MAX_SAVED_MESSAGES);
+    localStorage.setItem(getChatStorageKey(), JSON.stringify(trimmed));
+  } catch (e) {}
+}
+
+function loadChatHistoryFromLocal(roomId = state.roomId) {
+  try {
+    const raw = localStorage.getItem(getChatStorageKey(roomId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(m => m && (m.role === "user" || m.role === "model") && typeof m.text === "string")
+      .slice(-MAX_SAVED_MESSAGES);
+  } catch (e) {
+    return [];
+  }
+}
 let callbacks = {
   recordHistory: null,
   onItemsChanged: null
@@ -289,10 +317,13 @@ function buildAIModalDOM() {
 
   const modal = document.createElement("div");
   modal.id = "aiAssistantModal";
-  modal.className = "hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4";
+  modal.className = "hidden fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 transition-opacity duration-200 opacity-0";
   modal.innerHTML = `
-    <div class="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 flex flex-col max-h-[84dvh] overflow-hidden">
-      <div class="px-3.5 py-2.5 bg-gradient-to-r from-indigo-600 to-violet-600 text-white flex items-center justify-between gap-2 shrink-0">
+    <div id="aiSheetPanel" class="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-2xl border-t sm:border border-slate-200 flex flex-col max-h-[82dvh] overflow-hidden transform translate-y-full transition-transform duration-250 ease-out">
+      <div class="sm:hidden flex justify-center pt-1.5 pb-0.5 bg-indigo-600 shrink-0">
+        <div class="w-10 h-1 rounded-full bg-white/40"></div>
+      </div>
+      <div class="px-3.5 py-2 bg-gradient-to-r from-indigo-600 to-violet-600 text-white flex items-center justify-between gap-2 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
           <span class="text-base">🤖</span>
           <div class="min-w-0">
@@ -301,6 +332,7 @@ function buildAIModalDOM() {
           </div>
         </div>
         <div class="flex items-center gap-1 shrink-0">
+          <button type="button" id="aiClearHistoryBtn" class="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[10px] font-bold" title="このエリアのチャット履歴を消去">🗑 履歴</button>
           <button type="button" id="aiToggleSettingsBtn" class="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[10px] font-bold" title="中継サーバーURL設定">⚙️ URL</button>
           <button type="button" id="aiCloseModalBtn" class="w-7 h-7 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center font-bold text-sm">✕</button>
         </div>
@@ -347,6 +379,23 @@ function buildAIModalDOM() {
     fab.innerHTML = `<span>🤖</span><span>AI相談</span>`;
     document.body.appendChild(fab);
   }
+}
+
+const WELCOME_HTML = `<div class="p-2.5 rounded-xl bg-white border border-slate-200 text-slate-700 leading-relaxed shadow-2xs">
+          こんにちは！操作方法の質問から、<b>「この画面に線路と駅を引いて」「A駅とB駅をつなぐバイパス道路案を作って」</b>といった自動作図までお手伝いします。
+        </div>`;
+
+function syncRoomChatHistory(force = false) {
+  const rid = state.roomId || "default";
+  if (!force && loadedRoomId === rid) return;
+  loadedRoomId = rid;
+  chatHistory = loadChatHistoryFromLocal(rid);
+  const box = document.getElementById("aiChatMessages");
+  if (!box) return;
+  box.innerHTML = WELCOME_HTML;
+  chatHistory.forEach(m => {
+    appendMessageBubble(m.role, m.text, Array.isArray(m.createdIds) ? m.createdIds : []);
+  });
 }
 
 function appendMessageBubble(role, text, createdIds = []) {
@@ -456,9 +505,11 @@ async function sendPromptToAI(promptText) {
       callbacks.onItemsChanged?.();
     }
 
+    const createdIds = created.map(it => it.id);
     chatHistory.push({ role: "user", text: cleanPrompt });
-    chatHistory.push({ role: "model", text: reply });
-    appendMessageBubble("model", reply, created.map(it => it.id));
+    chatHistory.push({ role: "model", text: reply, ...(createdIds.length ? { createdIds } : {}) });
+    saveChatHistoryToLocal();
+    appendMessageBubble("model", reply, createdIds);
   } catch (err) {
     loadingEl?.remove();
     if (err?.name === "AbortError") {
@@ -485,18 +536,49 @@ export function initAIAssistant(opts = {}) {
   const urlInput = document.getElementById("aiWorkerUrlInput");
   if (urlInput) urlInput.value = getWorkerUrl();
 
+  const sheet = document.getElementById("aiSheetPanel");
+
   const openModal = () => {
+    syncRoomChatHistory();
     modal?.classList.remove("hidden");
+    requestAnimationFrame(() => {
+      modal?.classList.remove("opacity-0");
+      modal?.classList.add("opacity-100");
+      sheet?.classList.remove("translate-y-full");
+      sheet?.classList.add("translate-y-0");
+    });
     if (!getWorkerUrl()) {
       document.getElementById("aiSettingsDrawer")?.classList.remove("hidden");
     }
-    setTimeout(() => document.getElementById("aiPromptInput")?.focus(), 40);
+    const box = document.getElementById("aiChatMessages");
+    if (box) setTimeout(() => { box.scrollTop = box.scrollHeight; }, 60);
+  };
+
+  const closeModal = () => {
+    modal?.classList.remove("opacity-100");
+    modal?.classList.add("opacity-0");
+    sheet?.classList.remove("translate-y-0");
+    sheet?.classList.add("translate-y-full");
+    setTimeout(() => { modal?.classList.add("hidden"); }, 220);
   };
 
   document.getElementById("openAiModalBtn")?.addEventListener("click", openModal);
-  document.getElementById("aiCloseModalBtn")?.addEventListener("click", () => modal?.classList.add("hidden"));
+  document.getElementById("aiCloseModalBtn")?.addEventListener("click", closeModal);
   modal?.addEventListener("click", e => {
-    if (e.target === modal) modal.classList.add("hidden");
+    if (e.target === modal) closeModal();
+  });
+
+  document.getElementById("aiClearHistoryBtn")?.addEventListener("click", () => {
+    if (!chatHistory.length) {
+      showToast("消去する履歴がありません");
+      return;
+    }
+    if (!confirm("このエリアのAIチャット履歴をすべて消去しますか？")) return;
+    chatHistory = [];
+    try { localStorage.removeItem(getChatStorageKey()); } catch (e) {}
+    const box = document.getElementById("aiChatMessages");
+    if (box) box.innerHTML = WELCOME_HTML;
+    showToast("AIチャット履歴を消去しました");
   });
 
   document.getElementById("aiToggleSettingsBtn")?.addEventListener("click", () => {
