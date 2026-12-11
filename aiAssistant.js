@@ -7,11 +7,14 @@ import { createShapePoints } from "./geometry.js";
 import { saveItemsBatch, deleteItemsBatch } from "./storage.js";
 import { renderAll } from "./render.js";
 
+// ★ Cloudflare Workers をデプロイ後、ここに URL（例: "https://map-ai.xxxx.workers.dev"）を入れると
+//   サイトを開いた全員が設定不要ですぐ AI 機能を使えます。
 const DEFAULT_WORKER_URL = "https://nanriku-map.jicunjunji83.workers.dev";
 const STORAGE_KEY_URL = "nanriku_ai_worker_url";
 
 let chatHistory = [];
 let isBusy = false;
+let currentAbortController = null;
 let callbacks = {
   recordHistory: null,
   onItemsChanged: null
@@ -319,14 +322,15 @@ function buildAIModalDOM() {
       </div>
 
       <div class="px-3 py-1.5 bg-white border-t border-slate-100 flex gap-1.5 overflow-x-auto shrink-0">
+        <button type="button" class="ai-chip shrink-0 px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[10px] font-bold" data-q="初心者向けにこの地図エディタの基本操作と便利なコツを教えて">🔰 基本操作を教えて</button>
         <button type="button" class="ai-chip shrink-0 px-2.5 py-1 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[10px] font-bold" data-q="今見ている画面の左から右へ、緩やかにカーブするJR線と駅を3つ配置して">🚆 JR線と駅を3つ配置</button>
         <button type="button" class="ai-chip shrink-0 px-2.5 py-1 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold" data-q="今ある駅同士をつなぐバイパス道路ルート案を、川や地形を工夫して引いて">🛣️ バイパス道路ルート案</button>
         <button type="button" class="ai-chip shrink-0 px-2.5 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold" data-q="画面中央に駅前ロータリー（図形）とバス停、市役所を配置して">🚌 駅前ロータリー配置</button>
-        <button type="button" class="ai-chip shrink-0 px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[10px] font-bold" data-q="初心者向けにこの地図エディタの基本操作と便利なコツを教えて">🔰 基本操作を教えて</button>
       </div>
 
       <form id="aiChatForm" class="p-2.5 bg-white border-t border-slate-200 flex items-end gap-1.5 shrink-0">
         <textarea id="aiPromptInput" rows="2" placeholder="例：〇〇駅から△△駅まで川を避けて新線を引いて..." class="flex-1 min-w-0 px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs focus:outline-none focus:border-indigo-500 resize-none"></textarea>
+        <button type="button" id="aiAbortBtn" disabled class="px-2.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-bold text-xs shrink-0 shadow-xs transition" title="AIの応答を中止">中止</button>
         <button type="submit" id="aiSendBtn" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs shrink-0 shadow-xs">送信</button>
       </form>
     </div>
@@ -405,11 +409,14 @@ async function sendPromptToAI(promptText) {
   if (!cleanPrompt) return;
 
   isBusy = true;
+  currentAbortController = new AbortController();
   const sendBtn = document.getElementById("aiSendBtn");
+  const abortBtn = document.getElementById("aiAbortBtn");
   if (sendBtn) {
     sendBtn.disabled = true;
     sendBtn.textContent = "思考中...";
   }
+  if (abortBtn) abortBtn.disabled = false;
 
   appendMessageBubble("user", cleanPrompt);
   const loadingEl = appendMessageBubble("model", "地図の状況を読み取って考えています...");
@@ -419,6 +426,7 @@ async function sendPromptToAI(promptText) {
     const res = await fetch(workerUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: currentAbortController.signal,
       body: JSON.stringify({
         prompt: cleanPrompt,
         history: chatHistory.slice(-6),
@@ -453,13 +461,19 @@ async function sendPromptToAI(promptText) {
     appendMessageBubble("model", reply, created.map(it => it.id));
   } catch (err) {
     loadingEl?.remove();
-    appendMessageBubble("model", `通信に失敗しました。URLやネットワークを確認してください。（${err?.message || "Network Error"}）`);
+    if (err?.name === "AbortError") {
+      appendMessageBubble("model", "⏹ 応答を中止しました。");
+    } else {
+      appendMessageBubble("model", `通信に失敗しました。URLやネットワークを確認してください。（${err?.message || "Network Error"}）`);
+    }
   } finally {
     isBusy = false;
+    currentAbortController = null;
     if (sendBtn) {
       sendBtn.disabled = false;
       sendBtn.textContent = "送信";
     }
+    if (abortBtn) abortBtn.disabled = true;
   }
 }
 
@@ -509,6 +523,13 @@ export function initAIAssistant(opts = {}) {
       sendPromptToAI(q);
       if (inp) inp.value = "";
     });
+  });
+
+  document.getElementById("aiAbortBtn")?.addEventListener("click", () => {
+    if (currentAbortController) {
+      currentAbortController.abort();
+      showToast("AIの応答を中止しました");
+    }
   });
 
   document.getElementById("aiChatForm")?.addEventListener("submit", e => {
