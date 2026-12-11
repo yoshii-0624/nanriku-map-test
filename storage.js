@@ -62,6 +62,7 @@ function applyAuthUser(user) {
   hooks.updateCurrentMapHeader?.();
   hooks.renderMapRegistryList?.();
   hooks.renderScaleControlsUI?.();
+  hooks.updateEditLockUI?.();
 }
 
 export async function signInWithGoogle() {
@@ -146,9 +147,21 @@ export async function initFirebase() {
   }
 }
 
+export function canEditCurrentRoom() {
+  const entry = state.mapRegistry[state.roomId];
+  if (!entry || !entry.isPrivate) return true;
+  return canEnterRoom(entry);
+}
+
+function guardEditPermission() {
+  if (canEditCurrentRoom()) return true;
+  const entry = state.mapRegistry[state.roomId];
+  if (entry) hooks.openRoomLockModal?.(entry);
+  showToast('🔒 閲覧専用モードです。編集するには編集パスワードを入力してください');
+  return false;
+}
+
 export function tryOpenRoom(roomId) {
-  const entry = state.mapRegistry[roomId];
-  if (entry && !canEnterRoom(entry)) { hooks.openRoomLockModal(entry); return; }
   subscribeRoom(roomId);
 }
 
@@ -159,11 +172,7 @@ function subscribeRegistry() {
     const next = { 'nanriku-main': { id: 'nanriku-main', title: '南陸・メイン', desc: '初期エリア', createdAt: 0, isPrivate: false, roomPwd: '', ownerUid: '' } };
     snap.forEach(d => { next[d.id] = { id: d.id, ...d.data() }; });
     state.mapRegistry = next; saveRegistryLocal(); hooks.updateCurrentMapHeader(); hooks.renderMapRegistryList();
-    const cur = state.mapRegistry[state.roomId];
-    if (cur && !canEnterRoom(cur)) {
-      if (unsubItems) { unsubItems(); unsubItems = null; }
-      state.items = {}; hooks.renderAll(); hooks.openRoomLockModal(cur);
-    }
+    hooks.updateEditLockUI?.();
   }, err => { setSyncStatus('bg-rose-500', `同期エラー: ${err?.code || 'permission-denied'}`); });
 }
 
@@ -220,6 +229,7 @@ export function subscribeRoom(roomId) {
   }
   hooks.updateCurrentMapHeader(); hooks.updateSelectionBars();
   hooks.renderScaleHud?.(); hooks.renderScaleControlsUI?.();
+  hooks.updateEditLockUI?.();
 
   if (!fbOnline || !db) {
     loadLocal(); hooks.applyLayerOrder(); hooks.renderLayerOrderUI();
@@ -253,6 +263,7 @@ export function subscribeRoom(roomId) {
 }
 
 export function saveItem(item) {
+  if (!guardEditPermission()) { hooks.renderAll(); return; }
   state.items[item.id] = item; saveLocal(); hooks.renderAll();
   if (fbOnline && db) {
     setDoc(doc(db, 'rooms', state.roomId, 'items', item.id), item).catch(err => {
@@ -266,12 +277,14 @@ export function saveItem(item) {
 }
 
 export async function saveItemsBatch(items) {
+  if (!guardEditPermission()) { hooks.renderAll(); return; }
   items.forEach(it => state.items[it.id] = it);
   saveLocal(); hooks.renderAll();
   if (fbOnline && db) await Promise.all(items.map(it => setDoc(doc(db, 'rooms', state.roomId, 'items', it.id), it).catch(() => {})));
 }
 
 export function deleteItem(id) {
+  if (!guardEditPermission()) return;
   delete state.items[id];
   setSelectionIds(state.selectedIds.filter(x => x !== id));
   saveLocal(); hooks.updateSelectionBars(); hooks.renderAll(); hooks.renderRightPanel();
@@ -279,6 +292,7 @@ export function deleteItem(id) {
 }
 
 export async function deleteItemsBatch(ids) {
+  if (!guardEditPermission()) return;
   ids.forEach(id => delete state.items[id]);
   setSelectionIds(state.selectedIds.filter(x => !ids.includes(x)));
   saveLocal(); hooks.updateSelectionBars(); hooks.renderAll(); hooks.renderRightPanel();
@@ -286,6 +300,7 @@ export async function deleteItemsBatch(ids) {
 }
 
 export function saveMeta() {
+  if (!guardEditPermission()) return;
   saveLocal();
   if (fbOnline && db) {
     setDoc(
