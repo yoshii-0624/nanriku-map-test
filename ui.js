@@ -13,13 +13,14 @@ import { mergeOverlappingTerrains, createShapePoints } from "./geometry.js";
 import {
   tryOpenRoom, registerMapEntry, deleteMapEntry, migrateMapId, subscribeRoom,
   saveItem, saveItemsBatch, deleteItem, deleteItemsBatch, saveMeta,
-  loadSample, exportJson, importJsonFile, signInWithGoogle, signOutGoogle
+  loadSample, exportJson, importJsonFile, signInWithGoogle, signOutGoogle,
+  canEditCurrentRoom
 } from "./storage.js";
 import {
   updateViewport, updateLodVisibility, applyLayerOrder,
   renderAll, renderBaseImages, renderDraftLayer, exportMapImage, renderScaleHud
 } from "./render.js";
-import { initAIAssistant } from "./aiAssistant.js?v=4";
+import { initAIAssistant } from "./aiAssistant.js?v=5";
 
 // ==================== 履歴（Undo / Redo） ====================
 const MAX_HISTORY = 40;
@@ -247,7 +248,7 @@ function renderOwnerAccessUI() {
   const entry = state.mapRegistry[state.roomId];
   const badge = document.getElementById('ownerBadge');
   if (badge && entry) {
-    badge.textContent = entry.isPrivate ? '🔒 非公開' : '公開中';
+    badge.textContent = entry.isPrivate ? '🔒 編集ロック' : '誰でも編集可';
     badge.className = entry.isPrivate
       ? 'text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold'
       : 'text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold';
@@ -387,13 +388,44 @@ function addScaleBarObject() {
 }
 
 export function openRoomLockModal(entry) {
+  if (!entry) return;
   state.pendingLockRoomId = entry.id;
-  document.getElementById('roomLockTitle').textContent = `非公開エリア：${entry.title || entry.id}`;
-  document.getElementById('roomLockDesc').textContent = entry.desc ? `メモ: ${entry.desc}` : 'このエリアは非公開設定です。入室パスワードを入力してください。';
+  document.getElementById('roomLockTitle').textContent = `編集パスワード：${entry.title || entry.id}`;
+  document.getElementById('roomLockDesc').textContent = entry.desc
+    ? `メモ: ${entry.desc}（閲覧・移動はそのままできます）`
+    : 'このエリアは編集パスワードで保護されています。閲覧・移動はそのままできますが、編集するにはパスワードを入力してください。';
   document.getElementById('roomLockPwdInput').value = '';
   document.getElementById('roomLockError').classList.add('hidden');
   document.getElementById('roomLockModal').classList.remove('hidden');
   setTimeout(() => document.getElementById('roomLockPwdInput').focus(), 50);
+}
+
+export function requireEditUnlocked() {
+  if (canEditCurrentRoom()) return true;
+  const entry = state.mapRegistry[state.roomId];
+  if (entry) openRoomLockModal(entry);
+  return false;
+}
+
+export function updateEditLockUI() {
+  const locked = !canEditCurrentRoom();
+  const banner = document.getElementById('viewOnlyBanner');
+  if (banner) banner.classList.toggle('hidden', !locked);
+
+  document.querySelectorAll('.tool-btn').forEach(btn => {
+    const isPan = btn.dataset.tool === 'pan';
+    btn.classList.toggle('opacity-55', locked && !isPan);
+  });
+
+  if (locked) {
+    if (state.drawingPoints.length) hooks.cancelDrawing?.();
+    if (state.selectedIds.length) setSelectionIds([]);
+    if (state.tool !== 'pan') {
+      hooks.setTool?.('pan');
+    }
+    syncCanvasPointerMode();
+    updateSelectionBars();
+  }
 }
 
 // ==================== エリア一覧＆編集モーダル ====================
@@ -421,7 +453,7 @@ export function renderMapRegistryList() {
     card.innerHTML = `
       <div class="min-w-0 flex-1 cursor-pointer open-area-btn">
         <div class="flex items-center gap-1.5 flex-wrap">
-          ${m.isPrivate ? '<span class="px-1 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold shrink-0">🔒 非公開</span>' : ''}
+          ${m.isPrivate ? '<span class="px-1 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold shrink-0">🔒 編集ロック</span>' : ''}
           <span class="font-bold text-slate-800 truncate">${esc(m.title || m.id)}</span>
           ${isCurrent ? '<span class="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-bold shrink-0">表示中</span>' : ''}
         </div>
@@ -2313,8 +2345,8 @@ export function initUIEvents() {
   const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el[ev] = fn; };
   window.addEventListener('resize', applyMobilePanelHeight);
 
-  on('undoBtn', 'onclick', undoHistory);
-  on('redoBtn', 'onclick', redoHistory);
+  on('undoBtn', 'onclick', () => { if (requireEditUnlocked()) undoHistory(); });
+  on('redoBtn', 'onclick', () => { if (requireEditUnlocked()) redoHistory(); });
   on('openSearchBtn', 'onclick', openSearchModal);
   on('closeSearchModalBtn', 'onclick', () => document.getElementById('searchModal')?.classList.add('hidden'));
   on('mapSearchInput', 'oninput', renderSearchResults);
@@ -2605,22 +2637,26 @@ export function initUIEvents() {
   on('expQuality', 'oninput', e => { const el = document.getElementById('expQualityVal'); if (el) el.textContent = e.target.value; });
   on('exportImageBtn', 'onclick', exportMapImage);
 
-  // パネル内の公開・パスワード設定
+  // パネル内の編集パスワード設定
   on('ownerPrivateToggle', 'onchange', e => {
     const entry = state.mapRegistry[state.roomId]; if (!entry) return;
+    if (!requireEditUnlocked()) { e.target.checked = !!entry.isPrivate; return; }
     const isPriv = e.target.checked;
-    if (isPriv && !entry.roomPwd) { document.getElementById('ownerPwdBox').style.display = ''; document.getElementById('ownerPwdInput').focus(); showToast('入室パスワードを入力して「保存」を押してください'); return; }
+    if (isPriv && !entry.roomPwd) { document.getElementById('ownerPwdBox').style.display = ''; document.getElementById('ownerPwdInput').focus(); showToast('編集パスワードを入力して「保存」を押してください'); return; }
     registerMapEntry({ ...entry, isPrivate: isPriv });
     if (isPriv) markRoomUnlocked(entry.id);
-    showToast(isPriv ? '非公開（パスワード制）にしました' : '公開エリアにしました');
+    updateEditLockUI();
+    showToast(isPriv ? '編集パスワード保護をONにしました（閲覧は全員OK）' : '編集パスワード保護を解除しました（誰でも編集可）');
   });
   on('ownerPwdSaveBtn', 'onclick', () => {
     const entry = state.mapRegistry[state.roomId]; if (!entry) return;
+    if (!requireEditUnlocked()) return;
     const pwd = document.getElementById('ownerPwdInput').value.trim(), isPriv = document.getElementById('ownerPrivateToggle').checked;
-    if (isPriv && !pwd) { showToast('パスワードを入力してください'); return; }
+    if (isPriv && !pwd) { showToast('編集パスワードを入力してください'); return; }
     registerMapEntry({ ...entry, isPrivate: isPriv, roomPwd: isPriv ? pwd : '' });
     if (isPriv) markRoomUnlocked(entry.id);
-    showToast('公開設定とパスワードを保存しました');
+    updateEditLockUI();
+    showToast('編集パスワード設定を保存しました');
   });
 
   // エリア設定編集モーダル
@@ -2652,6 +2688,7 @@ export function initUIEvents() {
   on('openMasterAdminBtn', 'onclick', () => {
     const m = state.mapRegistry[state.roomId];
     if (!m) return;
+    if (!requireEditUnlocked()) return;
     document.getElementById('masterCurrentAreaName').textContent = m.title || m.id;
     document.getElementById('masterPrivateCheck').checked = !!m.isPrivate;
     document.getElementById('masterPwdInput').value = m.roomPwd || '';
@@ -2665,23 +2702,38 @@ export function initUIEvents() {
   on('masterSaveAreaBtn', 'onclick', () => {
     const orig = state.mapRegistry[state.roomId];
     if (!orig) return;
+    if (!requireEditUnlocked()) return;
     const isPrivate = document.getElementById('masterPrivateCheck').checked;
     const roomPwd = document.getElementById('masterPwdInput').value.trim();
-    if (isPrivate && !roomPwd) { showToast('非公開にする場合はパスワードを入力してください'); return; }
+    if (isPrivate && !roomPwd) { showToast('編集パスワードをかける場合はパスワードを入力してください'); return; }
     registerMapEntry({ ...orig, isPrivate, roomPwd: isPrivate ? roomPwd : '' });
     if (isPrivate) markRoomUnlocked(orig.id);
     document.getElementById('masterAdminModal').classList.add('hidden');
-    showToast(`「${orig.title || orig.id}」の公開・パスワード設定を保存しました`);
+    updateEditLockUI();
+    showToast(`「${orig.title || orig.id}」の編集パスワード設定を保存しました`);
   });
 
-  // 非公開エリア入室モーダル
-  on('roomLockCancelBtn', 'onclick', () => { document.getElementById('roomLockModal')?.classList.add('hidden'); state.pendingLockRoomId = null; if (state.roomId !== 'nanriku-main') subscribeRoom('nanriku-main'); });
+  // 編集パスワード入力モーダル（キャンセルしても閲覧のまま閉じられる）
+  on('viewOnlyBanner', 'onclick', () => {
+    const entry = state.mapRegistry[state.roomId];
+    if (entry) openRoomLockModal(entry);
+  });
+  on('roomLockCancelBtn', 'onclick', () => {
+    document.getElementById('roomLockModal')?.classList.add('hidden');
+    state.pendingLockRoomId = null;
+  });
   const submitRoomLockPwd = () => {
-    const entry = state.mapRegistry[state.pendingLockRoomId]; if (!entry) return;
+    const entry = state.mapRegistry[state.pendingLockRoomId || state.roomId]; if (!entry) return;
     if (document.getElementById('roomLockPwdInput').value === (entry.roomPwd || '')) {
-      markRoomUnlocked(entry.id); document.getElementById('roomLockModal').classList.add('hidden'); state.pendingLockRoomId = null;
-      state.undoStack = []; state.redoStack = []; updateHistoryButtons();
-      subscribeRoom(entry.id); showToast(`「${entry.title || entry.id}」に入室しました`);
+      markRoomUnlocked(entry.id);
+      document.getElementById('roomLockModal').classList.add('hidden');
+      state.pendingLockRoomId = null;
+      updateEditLockUI();
+      hooks.setTool?.('select');
+      syncCanvasPointerMode();
+      renderOwnerAccessUI();
+      renderRightPanel();
+      showToast(`「${entry.title || entry.id}」の編集ロックを解除しました`);
     } else document.getElementById('roomLockError').classList.remove('hidden');
   };
   on('roomLockSubmitBtn', 'onclick', submitRoomLockPwd);
@@ -2694,7 +2746,7 @@ export function initUIEvents() {
   on('createNewMapBtn', 'onclick', () => {
     const title = document.getElementById('newMapTitleInput').value.trim(); if (!title) { showToast('エリア名を入力してください'); return; }
     const isPrivate = document.getElementById('newMapPrivateCheck').checked, roomPwd = document.getElementById('newMapPwdInput').value.trim();
-    if (isPrivate && !roomPwd) { showToast('非公開エリアの入室パスワードを入力してください'); return; }
+    if (isPrivate && !roomPwd) { showToast('編集パスワードを入力してください'); return; }
     let rawId = document.getElementById('newMapIdInput').value.trim().replace(/[^a-zA-Z0-9_-]/g, '');
     if (!rawId) rawId = `area_${Date.now().toString(36)}`;
     registerMapEntry({
@@ -2712,6 +2764,7 @@ export function initUIEvents() {
 
   syncCanvasPointerMode();
   document.querySelectorAll('.tool-btn').forEach(b => b.onclick = () => {
+    if (b.dataset.tool !== 'pan' && !requireEditUnlocked()) return;
     returnToolAfterLongPress = null;
     hooks.setTool(b.dataset.tool);
     syncCanvasPointerMode();
@@ -2841,8 +2894,8 @@ export function initUIEvents() {
   on('baseOpacitySlider', 'oninput', e => updateSelBase(i => i.opacity = +e.target.value));
   on('baseSaturateSlider', 'oninput', e => updateSelBase(i => i.saturate = +e.target.value));
 
-  on('loadSampleBtn', 'onclick', () => { recordHistory(); loadSample(); });
-  on('loadSampleBtn2', 'onclick', () => { recordHistory(); loadSample(); });
+  on('loadSampleBtn', 'onclick', () => { if (!requireEditUnlocked()) return; recordHistory(); loadSample(); });
+  on('loadSampleBtn2', 'onclick', () => { if (!requireEditUnlocked()) return; recordHistory(); loadSample(); });
   on('clearSampleBtn', 'onclick', () => {
     const ids = Object.values(state.items).filter(it => it.sample || it.id.startsWith('smp_')).map(it => it.id);
     if (!ids.length) { showToast('サンプルはありません'); return; }
@@ -2850,6 +2903,7 @@ export function initUIEvents() {
     deleteItemsBatch(ids); showToast('サンプル消去完了');
   });
   const clearAllHandler = () => {
+    if (!requireEditUnlocked()) return;
     const title = state.mapRegistry[state.roomId]?.title || state.roomId;
     if (confirm(`現在のエリア「${title}」の全オブジェクトのみ消去しますか？`)) {
       recordHistory();
@@ -2868,6 +2922,7 @@ export function initUIEvents() {
   hooks.updateAuthUI = updateAuthUI;
   hooks.renderScaleHud = renderScaleHud;
   hooks.renderScaleControlsUI = renderScaleControlsUI;
+  hooks.updateEditLockUI = updateEditLockUI;
 
   on('googleAuthBtn', 'onclick', () => {
     if (isGoogleLoggedIn()) {
@@ -2967,7 +3022,7 @@ export function initUIEvents() {
       renderScaleHud();
     };
   });
-  on('addScaleBarObjBtn', 'onclick', addScaleBarObject);
+  on('addScaleBarObjBtn', 'onclick', () => { if (requireEditUnlocked()) addScaleBarObject(); });
 
   // 座標表示をメートル単位に自動フォーマット（コンテナのバブル段階でapp.jsの後に反映）
   if (dom.containerEl) {
@@ -2983,6 +3038,7 @@ export function initUIEvents() {
   updateUnitUI();
   renderScaleControlsUI();
   renderScaleHud();
+  updateEditLockUI();
 
   // ==================== AIマップ相談・自動作図 ====================
   initAIAssistant({
