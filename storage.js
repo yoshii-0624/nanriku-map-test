@@ -254,7 +254,15 @@ export function subscribeRoom(roomId) {
 
 export function saveItem(item) {
   state.items[item.id] = item; saveLocal(); hooks.renderAll();
-  if (fbOnline && db) setDoc(doc(db, 'rooms', state.roomId, 'items', item.id), item).catch(err => setSyncStatus('bg-rose-500', `書込エラー: ${err?.code || 'error'}`));
+  if (fbOnline && db) {
+    setDoc(doc(db, 'rooms', state.roomId, 'items', item.id), item).catch(err => {
+      const msg = String(err?.message || err?.code || 'error');
+      setSyncStatus('bg-rose-500', `書込エラー: ${err?.code || 'error'}`);
+      if (msg.includes('exceeds') || msg.includes('1048576') || err?.code === 'invalid-argument') {
+        showToast('⚠️ データが大きすぎてサーバーに保存できませんでした（画像を軽くしてお試しください）', 5000);
+      }
+    });
+  }
 }
 
 export async function saveItemsBatch(items) {
@@ -284,7 +292,12 @@ export function saveMeta() {
       doc(db, 'rooms', state.roomId, 'meta', 'config'),
       { baseImages: state.baseImages, layerOrder: state.layerOrder, metersPerPx: state.metersPerPx || 1 },
       { merge: true }
-    ).catch(() => {});
+    ).catch(err => {
+      const msg = String(err?.message || err?.code || 'error');
+      if (msg.includes('exceeds') || msg.includes('1048576') || err?.code === 'invalid-argument') {
+        showToast('⚠️ 下絵の合計サイズが大きすぎてサーバーに保存できませんでした（「画像」ツールから下地にする方式をおすすめします）', 5500);
+      }
+    });
   }
 }
 
