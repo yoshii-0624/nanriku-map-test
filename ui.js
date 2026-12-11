@@ -19,7 +19,7 @@ import {
   updateViewport, updateLodVisibility, applyLayerOrder,
   renderAll, renderBaseImages, renderDraftLayer, exportMapImage, renderScaleHud
 } from "./render.js";
-import { initAIAssistant } from "./aiAssistant.js?v=2";
+import { initAIAssistant } from "./aiAssistant.js?v=4";
 
 // ==================== 履歴（Undo / Redo） ====================
 const MAX_HISTORY = 40;
@@ -646,6 +646,53 @@ export function pasteClipboardItems() {
   showToast(`${clones.length}個を貼り付けました`);
 }
 
+// Firestore の 1ドキュメント上限（1MB）を超えないよう画像を自動リサイズ・圧縮する
+function compressImageForSync(imgObj, rawDataUrl, fileType = '', maxBytes = 680000) {
+  const isSvg = fileType === 'image/svg+xml' || String(rawDataUrl).startsWith('data:image/svg+xml');
+  const w = imgObj.naturalWidth || 600;
+  const h = imgObj.naturalHeight || 400;
+  if (isSvg || String(rawDataUrl).length <= maxBytes) {
+    return { dataUrl: rawDataUrl, w, h, compressed: false };
+  }
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return { dataUrl: rawDataUrl, w, h, compressed: false };
+
+  let curW = w, curH = h;
+  const maxDim = 1800;
+  if (Math.max(curW, curH) > maxDim) {
+    const r = maxDim / Math.max(curW, curH);
+    curW = Math.max(1, Math.round(curW * r));
+    curH = Math.max(1, Math.round(curH * r));
+  }
+
+  let outUrl = rawDataUrl;
+  const mimeCandidates = fileType === 'image/png' ? ['image/webp', 'image/jpeg'] : ['image/jpeg', 'image/webp'];
+  for (let pass = 0; pass < 4; pass++) {
+    canvas.width = curW;
+    canvas.height = curH;
+    ctx.clearRect(0, 0, curW, curH);
+    if (mimeCandidates[0] === 'image/jpeg') {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, curW, curH);
+    }
+    ctx.drawImage(imgObj, 0, 0, curW, curH);
+    for (const q of [0.85, 0.72, 0.58, 0.45]) {
+      const candidate = canvas.toDataURL(mimeCandidates[0], q);
+      if (candidate && candidate.length <= maxBytes) {
+        outUrl = candidate;
+        canvas.width = 0; canvas.height = 0;
+        return { dataUrl: outUrl, w: curW, h: curH, compressed: true };
+      }
+      outUrl = candidate;
+    }
+    curW = Math.max(300, Math.round(curW * 0.72));
+    curH = Math.max(300, Math.round(curH * 0.72));
+  }
+  canvas.width = 0; canvas.height = 0;
+  return { dataUrl: outUrl, w: curW, h: curH, compressed: true };
+}
+
 function addImageObjectsFromFiles(files) {
   const r = dom.svgEl.getBoundingClientRect();
   const centerX = round1((-state.panX + r.width / 2) / state.zoom);
@@ -656,13 +703,18 @@ function addImageObjectsFromFiles(files) {
     reader.onload = () => {
       const imgObj = new Image();
       imgObj.onload = () => {
+        const res = compressImageForSync(imgObj, reader.result, file.type, 680000);
+        if (res.dataUrl.length > 920000) {
+          showToast('⚠️ 画像サイズが大きすぎるため保存できません。もう少し軽い画像をお試しください', 4500);
+          return;
+        }
         recordHistory();
-        const w = imgObj.naturalWidth || 600, h = imgObj.naturalHeight || 400;
+        const w = res.w, h = res.h;
         const initScale = w > 500 ? Math.max(15, Math.round((400 / w) * 100)) : 100;
         const item = {
           id: uid('img'), type: 'image',
           name: file.name.replace(/\.[^.]+$/, '') || '画像',
-          dataUrl: reader.result,
+          dataUrl: res.dataUrl,
           x: round1(centerX + idx * 24), y: round1(centerY + idx * 24),
           w, h, scale: initScale, opacity: 100, saturate: 100, rotate: 0, lod: 'wide', isBase: false
         };
@@ -670,7 +722,9 @@ function addImageObjectsFromFiles(files) {
         state.tool = 'select';
         setSelectionIds([item.id]);
         updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
-        showToast(`画像「${item.name}」をオブジェクトとして追加しました`);
+        showToast(res.compressed
+          ? `画像「${item.name}」を軽量化して追加しました（共有保存対応）`
+          : `画像「${item.name}」をオブジェクトとして追加しました`);
       };
       imgObj.src = reader.result;
     };
@@ -2765,8 +2819,10 @@ export function initUIEvents() {
       reader.onload = () => {
         const imgObj = new Image();
         imgObj.onload = () => {
-          const item = { id: uid('img'), name: file.name, dataUrl: reader.result, x: -200, y: -150, scale: 100, opacity: 80, saturate: 100, visible: true, w: imgObj.naturalWidth || 1000, h: imgObj.naturalHeight || 700 };
+          const res = compressImageForSync(imgObj, reader.result, file.type, 450000);
+          const item = { id: uid('img'), name: file.name, dataUrl: res.dataUrl, x: -200, y: -150, scale: 100, opacity: 80, saturate: 100, visible: true, w: res.w || 1000, h: res.h || 700 };
           state.baseImages.push(item); state.selectedBaseId = item.id; renderBaseImages(); renderBaseImageList(); saveMeta();
+          if (res.compressed) showToast(`下絵「${file.name}」を軽量化して保存しました`);
         };
         imgObj.src = reader.result;
       };
