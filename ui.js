@@ -19,7 +19,7 @@ import {
   updateViewport, updateLodVisibility, applyLayerOrder,
   renderAll, renderBaseImages, renderDraftLayer, exportMapImage, renderScaleHud
 } from "./render.js";
-import { initAIAssistant } from "./aiAssistant.js";
+import { initAIAssistant } from "./aiAssistant.js?v=2";
 
 // ==================== 履歴（Undo / Redo） ====================
 const MAX_HISTORY = 40;
