@@ -141,7 +141,7 @@
         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 6c4 0 4 6 8 6s4 6 8 6"/></svg>
         <span class="text-[9px] font-bold">河川</span>
       </button>
-      <button id="openMasterAdminBtn" type="button" class="shrink-0 w-11 h-11 rounded-xl border border-amber-300 bg-amber-50 flex flex-col items-center justify-center gap-0.5 text-amber-800 hover:bg-amber-100" title="このエリアのパスワード・公開設定">
+      <button id="openMasterAdminBtn" type="button" class="shrink-0 w-11 h-11 rounded-xl border border-amber-300 bg-amber-50 flex flex-col items-center justify-center gap-0.5 text-amber-800 hover:bg-amber-100" title="このエリアの編集パスワード設定">
         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
         <span class="text-[8px] font-bold leading-none">パスワード</span>
       </button>
@@ -189,6 +189,12 @@
             <g id="layer-draft"></g>
           </g>
         </svg>
+
+        <!-- 閲覧専用（編集ロック中）バナー -->
+        <button id="viewOnlyBanner" type="button" class="hidden absolute top-2 left-1/2 -translate-x-1/2 z-20 bg-amber-500/95 hover:bg-amber-600 text-white px-3 py-1.5 rounded-full shadow-lg flex items-center gap-1.5 text-[11px] font-bold whitespace-nowrap max-w-[calc(100%-16px)] transition cursor-pointer">
+          <span>🔒</span>
+          <span class="truncate">閲覧専用（タップして編集パスワードを入力）</span>
+        </button>
 
         <!-- 上部1行横並びバナー群 -->
         <div id="drawingBanner" class="hidden absolute top-2 inset-x-1.5 mx-auto w-fit max-w-[calc(100%-12px)] bg-slate-900/90 backdrop-blur text-white px-2.5 py-1.5 rounded-xl shadow-lg flex items-center gap-1.5 text-xs z-20 overflow-x-auto">
@@ -408,11 +414,11 @@
             </button>
           </section>
 
-          <!-- このエリアの公開・パスワード設定＆作成者管理 -->
+          <!-- このエリアの編集パスワード・作成者設定 -->
           <section id="ownerAccessSection" class="space-y-2 p-2.5 rounded-xl bg-amber-50/70 border border-amber-200">
             <div class="flex items-center justify-between">
-              <h3 class="text-[11px] font-bold text-amber-900">このエリアの公開・作成者設定</h3>
-              <span id="ownerBadge" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold">公開中</span>
+              <h3 class="text-[11px] font-bold text-amber-900">このエリアの編集パスワード・作成者</h3>
+              <span id="ownerBadge" class="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 font-semibold">誰でも編集可</span>
             </div>
             <div id="ownerInfoRow" class="text-[10px] text-slate-600 bg-white/80 border border-amber-200/70 rounded-lg px-2 py-1.5 space-y-1">
               <div>作成者：<span id="ownerNameDisplay" class="font-bold text-slate-800">未登録（誰でも変更可）</span></div>
@@ -421,12 +427,12 @@
             <div id="ownerControls" class="space-y-2">
               <label class="flex items-center gap-2 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer">
                 <input id="ownerPrivateToggle" type="checkbox" class="accent-amber-600" />
-                <span class="font-semibold text-slate-700">非公開（パスワード制）にする</span>
+                <span class="font-semibold text-slate-700">🔒 編集パスワードをかける（閲覧は全員OK）</span>
               </label>
               <div id="ownerPwdBox" class="space-y-1.5">
-                <span class="text-[10px] text-slate-600">入室パスワード</span>
+                <span class="text-[10px] text-slate-600">編集パスワード</span>
                 <div class="flex gap-1.5">
-                  <input id="ownerPwdInput" type="text" placeholder="パスワードを設定" class="flex-1 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]" />
+                  <input id="ownerPwdInput" type="text" placeholder="編集パスワードを設定" class="flex-1 px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]" />
                   <button id="ownerPwdSaveBtn" type="button" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px]">保存</button>
                 </div>
               </div>
@@ -551,9 +557,9 @@
         <div class="flex flex-wrap items-center gap-2 pt-0.5">
           <label class="flex items-center gap-1.5 cursor-pointer font-semibold text-slate-700">
             <input id="newMapPrivateCheck" type="checkbox" class="accent-amber-600" />
-            <span>🔒 非公開（パスワード制）</span>
+            <span>🔒 編集パスワードをかける（閲覧は全員OK）</span>
           </label>
-          <input id="newMapPwdInput" type="text" placeholder="入室パスワード" class="hidden flex-1 min-w-[120px] px-2.5 py-1 border border-amber-300 rounded-lg bg-white" />
+          <input id="newMapPwdInput" type="text" placeholder="編集パスワード" class="hidden flex-1 min-w-[120px] px-2.5 py-1 border border-amber-300 rounded-lg bg-white" />
         </div>
         <button id="createNewMapBtn" class="w-full py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">作成してこのエリアを開く</button>
       </div>
@@ -577,7 +583,7 @@
         <input id="editMapIdInput" type="text" class="w-full mt-0.5 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono" />
       </label>
       <p class="text-[10px] text-slate-500 leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-2">
-        ※公開／非公開やパスワードの変更は、そのエリアに入室した状態で左端の「パスワード」ボタンから行えます。
+        ※編集パスワードの設定・変更は、そのエリアを開いた状態で左端の「パスワード」ボタンから行えます。
       </p>
       <div class="flex justify-end gap-2 pt-1">
         <button id="editMapCancelBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-semibold">キャンセル</button>
@@ -645,38 +651,38 @@
     </div>
   </div>
 
-  <!-- パスワード・公開設定モーダル（入室中のエリア用） -->
+  <!-- 編集パスワード設定モーダル（開いているエリア用） -->
   <div id="masterAdminModal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl shadow-xl w-full max-w-sm p-4 space-y-3 text-xs">
       <div class="flex items-center justify-between border-b border-slate-200 pb-2">
-        <div class="font-bold text-sm text-amber-900 flex items-center gap-1.5"><span>🔐</span><span>パスワード・公開設定</span></div>
+        <div class="font-bold text-sm text-amber-900 flex items-center gap-1.5"><span>🔐</span><span>編集パスワード設定</span></div>
         <button id="masterAdminCloseBtn" type="button" class="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-500 font-bold">✕</button>
       </div>
       <div class="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
         <div class="text-[11px] text-slate-600">対象エリア：<span id="masterCurrentAreaName" class="font-bold text-slate-900"></span></div>
         <label class="flex items-center gap-2 p-2 rounded-lg bg-white border border-amber-200 cursor-pointer">
           <input id="masterPrivateCheck" type="checkbox" class="accent-amber-600" />
-          <span class="font-semibold text-slate-700">🔒 非公開（パスワード制）にする</span>
+          <span class="font-semibold text-slate-700">🔒 編集パスワードをかける（閲覧は全員OK）</span>
         </label>
         <div id="masterPwdRow" class="space-y-1">
-          <span class="text-slate-500 text-[10px]">入室パスワード（入室できた人なら誰でも変更できます）</span>
-          <input id="masterPwdInput" type="text" placeholder="入室パスワードを入力" class="w-full px-2.5 py-1.5 border border-amber-300 rounded-lg bg-white" />
+          <span class="text-slate-500 text-[10px]">編集パスワード（編集ロックを解除した人なら誰でも変更できます）</span>
+          <input id="masterPwdInput" type="text" placeholder="編集パスワードを入力" class="w-full px-2.5 py-1.5 border border-amber-300 rounded-lg bg-white" />
         </div>
         <button id="masterSaveAreaBtn" type="button" class="w-full py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold">設定を保存する</button>
       </div>
     </div>
   </div>
 
-  <!-- 非公開エリア入室パスワードモーダル -->
+  <!-- 編集パスワード入力モーダル -->
   <div id="roomLockModal" class="hidden fixed inset-0 bg-slate-900/70 backdrop-blur-xs z-50 flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl shadow-xl w-full max-w-xs p-5 space-y-3">
-      <div class="font-bold text-sm text-slate-800 flex items-center gap-1.5"><span>🔒</span><span id="roomLockTitle">非公開エリア</span></div>
-      <p id="roomLockDesc" class="text-xs text-slate-500">このエリアは非公開設定です。入室パスワードを入力してください。</p>
-      <input id="roomLockPwdInput" type="password" placeholder="入室パスワード" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+      <div class="font-bold text-sm text-slate-800 flex items-center gap-1.5"><span>🔒</span><span id="roomLockTitle">編集ロック中</span></div>
+      <p id="roomLockDesc" class="text-xs text-slate-500">閲覧・移動はそのままできますが、編集するには編集パスワードを入力してください。</p>
+      <input id="roomLockPwdInput" type="password" placeholder="編集パスワード" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
       <div id="roomLockError" class="hidden text-xs text-rose-600 font-semibold">パスワードが違います</div>
       <div class="flex justify-end gap-2 pt-1">
-        <button id="roomLockCancelBtn" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold">メインへ戻る</button>
-        <button id="roomLockSubmitBtn" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold">入室する</button>
+        <button id="roomLockCancelBtn" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold">閲覧のまま閉じる</button>
+        <button id="roomLockSubmitBtn" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold">編集を解除する</button>
       </div>
     </div>
   </div>
