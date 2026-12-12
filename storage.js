@@ -23,7 +23,8 @@ export function saveLocal() {
       items: state.items,
       baseImages: state.baseImages,
       layerOrder: state.layerOrder,
-      metersPerPx: state.metersPerPx || 1
+      metersPerPx: state.metersPerPx || 1,
+      roadOverpasses: Array.isArray(state.roadOverpasses) ? state.roadOverpasses : []
     }));
   } catch (e) {}
 }
@@ -38,6 +39,7 @@ export function loadLocal() {
     if (typeof data.metersPerPx === 'number' && isFinite(data.metersPerPx) && data.metersPerPx > 0) {
       state.metersPerPx = data.metersPerPx;
     }
+    state.roadOverpasses = Array.isArray(data.roadOverpasses) ? data.roadOverpasses : [];
   } catch (e) {}
 }
 
@@ -217,7 +219,7 @@ export function subscribeRoom(roomId) {
   if (unsubMeta) unsubMeta();
   state.roomId = roomId; touchRecentRoom(roomId);
   state.items = {}; state.baseImages = []; state.layerOrder = [...DEFAULT_LAYER_ORDER];
-  state.metersPerPx = 1;
+  state.metersPerPx = 1; state.roadOverpasses = [];
   setSelectionIds([]); state.selectedBaseId = null;
   if (state.drawingPoints.length) hooks.cancelDrawing();
   if (!state.mapRegistry[roomId]) {
@@ -254,7 +256,8 @@ export function subscribeRoom(roomId) {
       if (Array.isArray(d.baseImages)) state.baseImages = d.baseImages;
       if (Array.isArray(d.layerOrder)) state.layerOrder = normalizeLayerOrder(d.layerOrder);
       state.metersPerPx = (typeof d.metersPerPx === 'number' && isFinite(d.metersPerPx) && d.metersPerPx > 0) ? d.metersPerPx : 1;
-    } else { state.baseImages = []; state.layerOrder = [...DEFAULT_LAYER_ORDER]; state.metersPerPx = 1; }
+      state.roadOverpasses = Array.isArray(d.roadOverpasses) ? d.roadOverpasses : [];
+    } else { state.baseImages = []; state.layerOrder = [...DEFAULT_LAYER_ORDER]; state.metersPerPx = 1; state.roadOverpasses = []; }
     saveLocal();
     hooks.applyLayerOrder(); hooks.renderLayerOrderUI(); hooks.renderBaseImages(); hooks.renderBaseImageList();
     hooks.renderAll?.();
@@ -305,7 +308,7 @@ export function saveMeta() {
   if (fbOnline && db) {
     setDoc(
       doc(db, 'rooms', state.roomId, 'meta', 'config'),
-      { baseImages: state.baseImages, layerOrder: state.layerOrder, metersPerPx: state.metersPerPx || 1 },
+      { baseImages: state.baseImages, layerOrder: state.layerOrder, metersPerPx: state.metersPerPx || 1, roadOverpasses: Array.isArray(state.roadOverpasses) ? state.roadOverpasses : [] },
       { merge: true }
     ).catch(err => {
       const msg = String(err?.message || err?.code || 'error');
@@ -336,7 +339,8 @@ export function exportJson() {
     items: state.items,
     baseImages: state.baseImages,
     layerOrder: state.layerOrder,
-    metersPerPx: state.metersPerPx || 1
+    metersPerPx: state.metersPerPx || 1,
+    roadOverpasses: Array.isArray(state.roadOverpasses) ? state.roadOverpasses : []
   }, null, 2)], { type: 'application/json' }));
   a.download = `${state.roomId}_backup.json`; a.click();
 }
@@ -353,6 +357,7 @@ export function importJsonFile(file) {
       if (typeof data.metersPerPx === 'number' && isFinite(data.metersPerPx) && data.metersPerPx > 0) {
         state.metersPerPx = data.metersPerPx;
       }
+      if (Array.isArray(data.roadOverpasses)) state.roadOverpasses = data.roadOverpasses;
       saveMeta(); hooks.applyLayerOrder(); hooks.renderLayerOrderUI(); hooks.renderBaseImages(); hooks.renderBaseImageList();
       hooks.renderScaleHud?.(); hooks.renderScaleControlsUI?.();
       showToast('復元しました');
