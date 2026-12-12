@@ -13,6 +13,8 @@ export function updateViewport() {
   if (zLbl) zLbl.textContent = `${Math.round(state.zoom * 100)}%`;
   updateLodVisibility();
   renderScaleHud();
+  const sel = state.items[state.selectedId];
+  if ((state.tool === 'select' && sel && CROSSABLE_TYPES.has(sel.type)) || state.showAllRoadCrossings) renderOverpassesAndPins();
 }
 
 export function updateLodVisibility() {
@@ -31,6 +33,21 @@ export function applyLayerOrder() {
     const g = document.getElementById(`layer-${id}`);
     if (g) dom.viewportEl.insertBefore(g, draftEl);
   });
+  const ovpEl = document.getElementById('layer-overpass');
+  if (ovpEl) {
+    // road / rail / river のうち一番上のレイヤーの直後に配置（駅・文字より奥、線より手前）
+    let anchor = null;
+    for (const id of state.layerOrder) {
+      if (CROSSABLE_TYPES.has(id)) {
+        const g = document.getElementById(`layer-${id}`);
+        if (g) anchor = g;
+      }
+    }
+    if (anchor && anchor.nextSibling) dom.viewportEl.insertBefore(ovpEl, anchor.nextSibling);
+    else dom.viewportEl.insertBefore(ovpEl, draftEl);
+  }
+  const pinsEl = document.getElementById('layer-crossing-pins');
+  if (pinsEl) dom.viewportEl.insertBefore(pinsEl, draftEl);
 }
 
 function buildTerrainPathD(it) {
@@ -64,6 +81,7 @@ function appendTextPath(defs, parent, it, d, dyOffset, color, visStyle, lod) {
 export function renderAll() {
   renderBaseImages(); renderLayer('terrain'); renderLayer('river'); renderLayer('image');
   renderLayer('shape'); renderLayer('boundary'); renderRoads(); renderRails();
+  renderOverpassesAndPins();
   renderLayer('station'); renderLayer('symbol'); renderLayer('text');
   renderDraftLayer(); updateLodVisibility(); syncBaseObjImages(); renderScaleHud();
 }
@@ -147,58 +165,533 @@ export function renderBaseImages() {
   });
 }
 
+// ==================== 立体交差（道路・鉄道・河川横断）・橋・トンネルヘルパー ====================
+export const CROSSABLE_TYPES = new Set(['road', 'rail', 'river']);
+
+export function normalizeTunnels(it) {
+  const pts = toArraySafe(it?.points);
+  const maxIdx = pts.length - 1;
+  if (maxIdx < 1 || !Array.isArray(it?.tunnels)) return [];
+  const valid = [];
+  for (const t of it.tunnels) {
+    if (!t) continue;
+    const f = Math.max(0, Math.min(maxIdx - 1, Math.round(Number(t.from))));
+    const to = Math.max(f + 1, Math.min(maxIdx, Math.round(Number(t.to))));
+    if (isFinite(f) && isFinite(to) && f < to) {
+      valid.push({ from: f, to, kind: t.kind === 'underpass' ? 'underpass' : 'tunnel' });
+    }
+  }
+  return valid.sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+function buildSubPathD(pts, curved, fromIdx, toIdx) {
+  const arr = toArraySafe(pts);
+  if (fromIdx < 0 || toIdx >= arr.length || fromIdx >= toIdx) return '';
+  let d = `M ${arr[fromIdx].x} ${arr[fromIdx].y}`;
+  if (!curved) {
+    for (let i = fromIdx + 1; i <= toIdx; i++) d += ` L ${arr[i].x} ${arr[i].y}`;
+    return d;
+  }
+  for (let i = fromIdx; i < toIdx; i++) {
+    const p0 = arr[i], p3 = arr[i + 1];
+    const h0 = getEffectiveHandles(arr, i, false);
+    const h1 = getEffectiveHandles(arr, i + 1, false);
+    d += ` C ${round1(p0.x + h0.hOut.x)} ${round1(p0.y + h0.hOut.y)}, ${round1(p3.x + h1.hIn.x)} ${round1(p3.y + h1.hIn.y)}, ${p3.x} ${p3.y}`;
+  }
+  return d;
+}
+
+function splitGroundAndTunnelRanges(nPts, tunnels) {
+  const segCount = nPts - 1;
+  if (segCount <= 0) return { ground: [], tunnels: [] };
+  const isTunSeg = new Array(segCount).fill(false);
+  tunnels.forEach(t => {
+    for (let i = t.from; i < t.to && i < segCount; i++) isTunSeg[i] = true;
+  });
+  const ground = [];
+  let start = null;
+  for (let i = 0; i < segCount; i++) {
+    if (!isTunSeg[i] && start === null) start = i;
+    else if (isTunSeg[i] && start !== null) { ground.push({ from: start, to: i }); start = null; }
+  }
+  if (start !== null) ground.push({ from: start, to: segCount });
+  return { ground, tunnels };
+}
+
+function getTangentAngleAtVertex(pts, curved, idx, towardNext) {
+  const arr = toArraySafe(pts);
+  const p = arr[idx];
+  if (!p) return 0;
+  let dx = 0, dy = 0;
+  if (curved) {
+    const h = getEffectiveHandles(arr, idx, false);
+    if (towardNext) { dx = h.hOut.x; dy = h.hOut.y; }
+    else { dx = h.hIn.x; dy = h.hIn.y; }
+  }
+  if (Math.hypot(dx, dy) < 0.01) {
+    const nb = towardNext ? arr[idx + 1] : arr[idx - 1];
+    if (nb) { dx = nb.x - p.x; dy = nb.y - p.y; }
+  }
+  return (Math.atan2(dy, dx) * 180) / Math.PI;
+}
+
+function appendTunnelPortals(parent, pts, curved, fromIdx, toIdx, w, kind, color, visStyle, lod) {
+  const arr = toArraySafe(pts);
+  const pStart = arr[fromIdx], pEnd = arr[toIdx];
+  if (!pStart || !pEnd) return;
+  const halfGap = Math.max(3.2, w * 0.68);
+  const wingLen = Math.max(3.5, w * 0.65);
+  const strokeW = Math.max(1.2, Math.min(2.4, w * 0.28));
+  const col = color || '#334155';
+
+  // portalAt: angDeg は「トンネル内部へ向かう方向」
+  const drawPortal = (pt, angDeg) => {
+    const pg = createSvg('g', {
+      transform: `translate(${round1(pt.x)}, ${round1(pt.y)}) rotate(${round1(angDeg)})`,
+      'data-lod': lod, style: `${visStyle}pointer-events:none;`
+    });
+    if (kind === 'underpass') {
+      // アンダーパス（掘割・地下道）: 角括弧 [ 型（外側に短く開く）
+      const d = `M ${round1(wingLen * 0.7)} ${round1(-halfGap)} L 0 ${round1(-halfGap)} L 0 ${round1(halfGap)} L ${round1(wingLen * 0.7)} ${round1(halfGap)}`;
+      pg.appendChild(createSvg('path', { d, fill: 'none', stroke: '#ffffff', 'stroke-width': strokeW + 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+      pg.appendChild(createSvg('path', { d, fill: 'none', stroke: col, 'stroke-width': strokeW, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    } else {
+      // トンネル坑口: 地図帳風の ）（ 型（外側に向かって弧＋ハの字に開く）
+      const bx = -wingLen * 0.65;
+      const d = `M ${round1(bx)} ${round1(-halfGap - wingLen * 0.45)} Q ${round1(wingLen * 0.45)} ${round1(-halfGap * 0.5)} ${round1(wingLen * 0.45)} 0 Q ${round1(wingLen * 0.45)} ${round1(halfGap * 0.5)} ${round1(bx)} ${round1(halfGap + wingLen * 0.45)}`;
+      pg.appendChild(createSvg('path', { d, fill: 'none', stroke: '#ffffff', 'stroke-width': strokeW + 2.2, 'stroke-linecap': 'round' }));
+      pg.appendChild(createSvg('path', { d, fill: 'none', stroke: col, 'stroke-width': strokeW, 'stroke-linecap': 'round' }));
+    }
+    parent.appendChild(pg);
+  };
+
+  drawPortal(pStart, getTangentAngleAtVertex(arr, curved, fromIdx, true));
+  drawPortal(pEnd, getTangentAngleAtVertex(arr, curved, toIdx, false));
+}
+
+export function sampleRoadPolyline(it, stepsPerSeg = 6) {
+  const pts = toArraySafe(it?.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
+  if (pts.length < 2) return [];
+  if (!it.curved) return pts.map(p => ({ x: p.x, y: p.y }));
+  const out = [{ x: pts[0].x, y: pts[0].y }];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i], p3 = pts[i + 1];
+    const h0 = getEffectiveHandles(pts, i, false);
+    const h1 = getEffectiveHandles(pts, i + 1, false);
+    const c1x = p0.x + h0.hOut.x, c1y = p0.y + h0.hOut.y;
+    const c2x = p3.x + h1.hIn.x, c2y = p3.y + h1.hIn.y;
+    for (let s = 1; s <= stepsPerSeg; s++) {
+      const t = s / stepsPerSeg, mt = 1 - t;
+      const x = mt*mt*mt*p0.x + 3*mt*mt*t*c1x + 3*mt*t*t*c2x + t*t*t*p3.x;
+      const y = mt*mt*mt*p0.y + 3*mt*mt*t*c1y + 3*mt*t*t*c2y + t*t*t*p3.y;
+      out.push({ x, y });
+    }
+  }
+  return out;
+}
+
+function segmentIntersect(a, b, c, d) {
+  const dx1 = b.x - a.x, dy1 = b.y - a.y;
+  const dx2 = d.x - c.x, dy2 = d.y - c.y;
+  const denom = dx1 * dy2 - dy1 * dx2;
+  if (Math.abs(denom) < 1e-6) return null;
+  const t = ((c.x - a.x) * dy2 - (c.y - a.y) * dx2) / denom;
+  const u = ((c.x - a.x) * dy1 - (c.y - a.y) * dx1) / denom;
+  if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+  return { x: round1(a.x + t * dx1), y: round1(a.y + t * dy1) };
+}
+
+export function findRoadIntersections(itemA, itemB) {
+  if (!itemA || !itemB || itemA.id === itemB.id) return [];
+  const polyA = sampleRoadPolyline(itemA, 6);
+  const polyB = sampleRoadPolyline(itemB, 6);
+  if (polyA.length < 2 || polyB.length < 2) return [];
+  const hits = [];
+  for (let i = 0; i < polyA.length - 1; i++) {
+    const a1 = polyA[i], a2 = polyA[i + 1];
+    const minAx = Math.min(a1.x, a2.x), maxAx = Math.max(a1.x, a2.x);
+    const minAy = Math.min(a1.y, a2.y), maxAy = Math.max(a1.y, a2.y);
+    for (let j = 0; j < polyB.length - 1; j++) {
+      const b1 = polyB[j], b2 = polyB[j + 1];
+      if (maxAx < Math.min(b1.x, b2.x) || minAx > Math.max(b1.x, b2.x)) continue;
+      if (maxAy < Math.min(b1.y, b2.y) || minAy > Math.max(b1.y, b2.y)) continue;
+      const pt = segmentIntersect(a1, a2, b1, b2);
+      if (!pt) continue;
+      // 端点の合流・分岐（T字の接続点）は交差ではなく接続なので除外
+      const endA0 = Math.hypot(pt.x - polyA[0].x, pt.y - polyA[0].y) < 4;
+      const endA1 = Math.hypot(pt.x - polyA[polyA.length - 1].x, pt.y - polyA[polyA.length - 1].y) < 4;
+      const endB0 = Math.hypot(pt.x - polyB[0].x, pt.y - polyB[0].y) < 4;
+      const endB1 = Math.hypot(pt.x - polyB[polyB.length - 1].x, pt.y - polyB[polyB.length - 1].y) < 4;
+      if ((endA0 || endA1) && (endB0 || endB1)) continue;
+      if (!hits.some(h => Math.hypot(h.x - pt.x, h.y - pt.y) < 10)) {
+        hits.push(pt);
+      }
+    }
+  }
+  return hits;
+}
+
+export function findOverpassAt(idA, idB, x, y) {
+  const list = Array.isArray(state.roadOverpasses) ? state.roadOverpasses : [];
+  let best = null, bestDist = 48;
+  for (const ov of list) {
+    if (!ov) continue;
+    const samePair = (ov.topId === idA && ov.bottomId === idB) || (ov.topId === idB && ov.bottomId === idA);
+    if (!samePair) continue;
+    const d = Math.hypot((ov.x || 0) - x, (ov.y || 0) - y);
+    if (d < bestDist) { bestDist = d; best = ov; }
+  }
+  return best;
+}
+
+export function findAllCrossingsForItem(itemId) {
+  const target = state.items[itemId];
+  if (!target || !CROSSABLE_TYPES.has(target.type) || isItemHidden(target)) return [];
+  const others = Object.values(state.items).filter(it => it && CROSSABLE_TYPES.has(it.type) && it.id !== itemId && !isItemHidden(it));
+  const out = [];
+  for (const other of others) {
+    const pts = findRoadIntersections(target, other);
+    for (const pt of pts) {
+      const ov = findOverpassAt(target.id, other.id, pt.x, pt.y);
+      out.push({ roadA: target, roadB: other, x: pt.x, y: pt.y, overpass: ov });
+    }
+  }
+  return out;
+}
+export const findAllCrossingsForRoad = findAllCrossingsForItem;
+
+function findTangentAngleNearPoint(it, cx, cy) {
+  const poly = sampleRoadPolyline(it, 6);
+  if (poly.length < 2) return 0;
+  let bestDist = Infinity, bestAng = 0;
+  for (let i = 0; i < poly.length - 1; i++) {
+    const a = poly[i], b = poly[i + 1];
+    const vx = b.x - a.x, vy = b.y - a.y;
+    const l2 = vx * vx + vy * vy;
+    if (l2 < 1e-6) continue;
+    let t = ((cx - a.x) * vx + (cy - a.y) * vy) / l2;
+    t = Math.max(0, Math.min(1, t));
+    const px = a.x + t * vx, py = a.y + t * vy;
+    const dist = Math.hypot(cx - px, cy - py);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestAng = (Math.atan2(vy, vx) * 180) / Math.PI;
+    }
+  }
+  return bestAng;
+}
+
+function appendBridgeMark(parent, cx, cy, angDeg, topW, botW, visStyle, lod) {
+  const halfLen = Math.max(12, Math.min(46, botW * 0.72 + 8));
+  const halfSpan = Math.max(4, topW * 0.5 + 2.6);
+  const flare = Math.max(3.2, Math.min(6.5, topW * 0.45 + 2));
+  const sw = Math.max(1.2, Math.min(2.2, topW * 0.22 + 0.8));
+
+  const bg = createSvg('g', {
+    transform: `translate(${round1(cx)}, ${round1(cy)}) rotate(${round1(angDeg)})`,
+    'data-lod': lod, style: `${visStyle}pointer-events:none;`
+  });
+  // 両脇の欄干＋両端の「ハの字（親柱）」
+  const topLine = `M ${round1(-halfLen - flare)} ${round1(-halfSpan - flare)} L ${round1(-halfLen)} ${round1(-halfSpan)} L ${round1(halfLen)} ${round1(-halfSpan)} L ${round1(halfLen + flare)} ${round1(-halfSpan - flare)}`;
+  const botLine = `M ${round1(-halfLen - flare)} ${round1(halfSpan + flare)} L ${round1(-halfLen)} ${round1(halfSpan)} L ${round1(halfLen)} ${round1(halfSpan)} L ${round1(halfLen + flare)} ${round1(halfSpan + flare)}`;
+
+  [topLine, botLine].forEach(d => {
+    bg.appendChild(createSvg('path', { d, fill: 'none', stroke: '#ffffff', 'stroke-width': sw + 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    bg.appendChild(createSvg('path', { d, fill: 'none', stroke: '#334155', 'stroke-width': sw, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  });
+  parent.appendChild(bg);
+}
+
+function appendOneWayArrow(parent, it, visStyle, lod) {
+  if (!it.oneWay) return;
+  const poly = sampleRoadPolyline(it, 6);
+  if (poly.length < 2) return;
+  let total = 0;
+  const segs = [];
+  for (let i = 0; i < poly.length - 1; i++) {
+    const len = Math.hypot(poly[i + 1].x - poly[i].x, poly[i + 1].y - poly[i].y);
+    segs.push({ a: poly[i], b: poly[i + 1], len });
+    total += len;
+  }
+  if (total < 14) return;
+  const w = Math.max(1.5, Number(it.width ?? 4));
+  const targetDist = total * 0.5;
+  let acc = 0;
+  for (const s of segs) {
+    if (acc + s.len >= targetDist) {
+      const r = s.len > 0 ? (targetDist - acc) / s.len : 0.5;
+      const mx = s.a.x + (s.b.x - s.a.x) * r;
+      const my = s.a.y + (s.b.y - s.a.y) * r;
+      const ang = (Math.atan2(s.b.y - s.a.y, s.b.x - s.a.x) * 180) / Math.PI;
+      const sz = Math.max(2.6, Math.min(5.5, w * 0.72));
+      parent.appendChild(createSvg('polygon', {
+        points: `${sz},0 ${-sz * 0.75},${-sz * 0.65} ${-sz * 0.75},${sz * 0.65}`,
+        transform: `translate(${round1(mx)}, ${round1(my)}) rotate(${round1(ang)})`,
+        fill: '#ffffff', stroke: it.borderColor || '#1e293b', 'stroke-width': 0.5,
+        'data-lod': lod, style: `${visStyle}pointer-events:none;`
+      }));
+      break;
+    }
+    acc += s.len;
+  }
+}
+
+function drawRoadCorePaths(gB, gF, it, d, isSel, selCol, visStyle, lod, extraAttrs = {}) {
+  const w = Math.max(0.1, Number(it.width ?? 6));
+  const borderAdd = w < 1 ? Math.max(0.2, w * 0.8) : (w < 2.5 ? 1.2 : 2.6);
+  gB.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: isSel ? selCol : (it.borderColor||'#334155'), 'stroke-width': w + (isSel ? Math.max(3, borderAdd + 2) : borderAdd), 'stroke-linecap':'round', 'stroke-linejoin':'round', ...extraAttrs }));
+  gF.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: it.color||'#f59e0b', 'stroke-width': w, 'stroke-linecap':'round', 'stroke-linejoin':'round', ...extraAttrs }));
+  if (it.roadType === 'expressway') gF.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.min(1.2, Math.max(0.2, w * 0.18)), 'stroke-dasharray':'6 6', opacity:0.85, ...extraAttrs }));
+}
+
+function drawRailCorePaths(gHalo, gMain, it, d, isSel, selCol, visStyle, lod, extraAttrs = {}) {
+  const w = Math.max(0.1, Number(it.width ?? 5)), col = it.color || '#1e293b';
+  if (it.tramTriple) {
+    const outerW = w * 2.2, gapW = w * 1.45, centerW = w * 0.78;
+    if (isSel) gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: selCol, 'stroke-width': outerW + 5, opacity: 0.45, 'stroke-linecap':'butt', 'stroke-linejoin':'round', ...extraAttrs }));
+    gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': outerW, 'stroke-linecap':'butt', 'stroke-linejoin':'round', ...extraAttrs }));
+    gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: '#ffffff', 'stroke-width': gapW, 'stroke-linecap':'butt', 'stroke-linejoin':'round', ...extraAttrs }));
+    gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': centerW, 'stroke-linecap':'butt', 'stroke-linejoin':'round', ...extraAttrs }));
+  } else {
+    const isRoundDash = it.dash === '14 5 14 5 1.5 5 1.5 5 1.5 5';
+    const haloAdd = w < 1.5 ? Math.max(0.5, w * 0.8) : 3;
+    if (!it.dash) gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: isSel ? selCol : '#ffffff', 'stroke-width': w + (isSel ? Math.max(4, haloAdd + 2.5) : haloAdd), 'stroke-linecap':'round', 'stroke-linejoin':'round', ...extraAttrs }));
+    else if (isSel) gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: selCol, 'stroke-width': w + 5, opacity: 0.45, ...extraAttrs }));
+    gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': w, 'stroke-dasharray': it.dash || '', 'stroke-linecap': isRoundDash ? 'round' : (it.dash ? 'butt' : 'round'), 'stroke-linejoin':'round', ...extraAttrs }));
+    if (!it.dash && it.jnr) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(w * 0.45, w - 2.2), 'stroke-dasharray': `${Math.max(2, w * 2.2)} ${Math.max(2, w * 2.2)}`, ...extraAttrs }));
+    else if (!it.dash && it.doubleLine) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(0.04, w * 0.38), ...extraAttrs }));
+  }
+}
+
 export function renderRoads() {
   const g = document.getElementById('layer-road');
   if (!g) return;
   g.innerHTML = ''; g.style.display = state.layers.road ? '' : 'none';
-  const defs = createSvg('defs'), gB = createSvg('g'), gF = createSvg('g'), gL = createSvg('g'), gH = createSvg('g');
-  Object.values(state.items).filter(it => it.type === 'road').sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0)).forEach(it => {
-    if (isItemHidden(it)) return;
-    const d = buildPathD(it.points, it.curved); if (!d) return;
+  const defs = createSvg('defs'), gB = createSvg('g'), gF = createSvg('g'), gTun = createSvg('g'), gL = createSvg('g'), gH = createSvg('g');
+  const roads = Object.values(state.items).filter(it => it.type === 'road' && !isItemHidden(it)).sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0));
+
+  roads.forEach(it => {
+    const pts = toArraySafe(it.points);
+    const fullD = buildPathD(pts, it.curved); if (!fullD) return;
     const isSel = isItemSelected(it.id), lod = it.lod || 'wide';
     const w = Math.max(0.1, Number(it.width ?? 6)), visStyle = isLodVisible(lod) ? '' : 'display:none;';
-    const borderAdd = w < 1 ? Math.max(0.2, w * 0.8) : (w < 2.5 ? 1.2 : 2.6);
     const selCol = (state.vertexMode === 'shift' || state.multiMoveUnlocked) ? '#0284c7' : '#4f46e5';
-    gB.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: isSel ? selCol : (it.borderColor||'#334155'), 'stroke-width': w + (isSel ? Math.max(3, borderAdd + 2) : borderAdd), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-    gF.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: it.color||'#f59e0b', 'stroke-width': w, 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-    if (it.roadType === 'expressway') gF.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.min(1.2, Math.max(0.2, w * 0.18)), 'stroke-dasharray':'6 6', opacity:0.85 }));
-    appendTextPath(defs, gL, it, d, 3.5, '#1e293b', visStyle, lod);
-    gH.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, w + 16), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:pointer` }));
+    const tunnels = normalizeTunnels(it);
+
+    if (!tunnels.length) {
+      drawRoadCorePaths(gB, gF, it, fullD, isSel, selCol, visStyle, lod, { 'data-shape-id': it.id });
+    } else {
+      const { ground } = splitGroundAndTunnelRanges(pts.length, tunnels);
+      ground.forEach(seg => {
+        const sd = buildSubPathD(pts, it.curved, seg.from, seg.to);
+        if (sd) drawRoadCorePaths(gB, gF, it, sd, isSel, selCol, visStyle, lod);
+      });
+      tunnels.forEach(t => {
+        const td = buildSubPathD(pts, it.curved, t.from, t.to);
+        if (!td) return;
+        const borderAdd = w < 1 ? Math.max(0.2, w * 0.8) : (w < 2.5 ? 1.2 : 2.2);
+        const dash = t.kind === 'underpass' ? `${Math.max(3, w * 0.7)} ${Math.max(2.5, w * 0.55)}` : `${Math.max(5, w * 1.1)} ${Math.max(4, w * 0.85)}`;
+        gTun.appendChild(createSvg('path', { d: td, fill: 'none', 'data-lod': lod, style: visStyle, stroke: '#ffffff', 'stroke-width': w + borderAdd + 1, opacity: 0.45, 'stroke-linecap': 'butt' }));
+        gTun.appendChild(createSvg('path', { d: td, fill: 'none', 'data-lod': lod, style: visStyle, stroke: isSel ? selCol : (it.borderColor || '#334155'), 'stroke-width': w + borderAdd, 'stroke-dasharray': dash, opacity: 0.65, 'stroke-linecap': 'butt', 'stroke-linejoin': 'round' }));
+        gTun.appendChild(createSvg('path', { d: td, fill: 'none', 'data-lod': lod, style: visStyle, stroke: it.color || '#f59e0b', 'stroke-width': Math.max(0.5, w * 0.85), 'stroke-dasharray': dash, opacity: 0.55, 'stroke-linecap': 'butt', 'stroke-linejoin': 'round' }));
+        appendTunnelPortals(gTun, pts, it.curved, t.from, t.to, w, t.kind, it.borderColor || '#334155', visStyle, lod);
+      });
+    }
+
+    appendOneWayArrow(gF, it, visStyle, lod);
+    appendTextPath(defs, gL, it, fullD, 3.5, '#1e293b', visStyle, lod);
+    gH.appendChild(createSvg('path', { d: fullD, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, w + 16), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:pointer` }));
   });
-  g.append(defs, gB, gF, gL, gH);
+  g.append(defs, gB, gF, gTun, gL, gH);
 }
 
 export function renderRails() {
   const g = document.getElementById('layer-rail');
   if (!g) return;
   g.innerHTML = ''; g.style.display = state.layers.rail ? '' : 'none';
-  const defs = createSvg('defs'), gHalo = createSvg('g'), gMain = createSvg('g'), gL = createSvg('g'), gHit = createSvg('g');
+  const defs = createSvg('defs'), gHalo = createSvg('g'), gMain = createSvg('g'), gTun = createSvg('g'), gL = createSvg('g'), gHit = createSvg('g');
   Object.values(state.items).filter(it => it.type === 'rail').sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0)).forEach(it => {
     if (isItemHidden(it)) return;
-    const d = buildPathD(it.points, it.curved); if (!d) return;
+    const pts = toArraySafe(it.points);
+    const fullD = buildPathD(pts, it.curved); if (!fullD) return;
     const w = Math.max(0.1, Number(it.width ?? 5)), isSel = isItemSelected(it.id), lod = it.lod || 'wide';
     const visStyle = isLodVisible(lod) ? '' : 'display:none;', col = it.color || '#1e293b';
     const selCol = (state.vertexMode === 'shift' || state.multiMoveUnlocked) ? '#0284c7' : '#6366f1';
+    const tunnels = normalizeTunnels(it);
 
-    if (it.tramTriple) {
-      const outerW = w * 2.2, gapW = w * 1.45, centerW = w * 0.78;
-      if (isSel) gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: selCol, 'stroke-width': outerW + 5, opacity: 0.45, 'stroke-linecap':'butt', 'stroke-linejoin':'round' }));
-      gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': outerW, 'stroke-linecap':'butt', 'stroke-linejoin':'round' }));
-      gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: '#ffffff', 'stroke-width': gapW, 'stroke-linecap':'butt', 'stroke-linejoin':'round' }));
-      gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': centerW, 'stroke-linecap':'butt', 'stroke-linejoin':'round' }));
+    if (!tunnels.length) {
+      drawRailCorePaths(gHalo, gMain, it, fullD, isSel, selCol, visStyle, lod, { 'data-shape-id': it.id });
     } else {
-      const isRoundDash = it.dash === '14 5 14 5 1.5 5 1.5 5 1.5 5';
-      const haloAdd = w < 1.5 ? Math.max(0.5, w * 0.8) : 3;
-      if (!it.dash) gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: isSel ? selCol : '#ffffff', 'stroke-width': w + (isSel ? Math.max(4, haloAdd + 2.5) : haloAdd), 'stroke-linecap':'round', 'stroke-linejoin':'round' }));
-      else if (isSel) gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: selCol, 'stroke-width': w + 5, opacity: 0.45 }));
-      gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': w, 'stroke-dasharray': it.dash || '', 'stroke-linecap': isRoundDash ? 'round' : (it.dash ? 'butt' : 'round'), 'stroke-linejoin':'round' }));
-      if (!it.dash && it.jnr) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(w * 0.45, w - 2.2), 'stroke-dasharray': `${Math.max(2, w * 2.2)} ${Math.max(2, w * 2.2)}` }));
-      else if (!it.dash && it.doubleLine) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(0.04, w * 0.38) }));
+      const { ground } = splitGroundAndTunnelRanges(pts.length, tunnels);
+      ground.forEach(seg => {
+        const sd = buildSubPathD(pts, it.curved, seg.from, seg.to);
+        if (sd) drawRailCorePaths(gHalo, gMain, it, sd, isSel, selCol, visStyle, lod);
+      });
+      tunnels.forEach(t => {
+        const td = buildSubPathD(pts, it.curved, t.from, t.to);
+        if (!td) return;
+        const dash = t.kind === 'underpass' ? `${Math.max(3, w * 0.8)} ${Math.max(2.5, w * 0.65)}` : `${Math.max(5, w * 1.25)} ${Math.max(4, w * 0.95)}`;
+        if (isSel) gTun.appendChild(createSvg('path', { d: td, fill: 'none', 'data-lod': lod, style: visStyle, stroke: selCol, 'stroke-width': w + 4, opacity: 0.35 }));
+        gTun.appendChild(createSvg('path', { d: td, fill: 'none', 'data-lod': lod, style: visStyle, stroke: '#ffffff', 'stroke-width': w + 1.8, opacity: 0.55, 'stroke-linecap': 'butt' }));
+        gTun.appendChild(createSvg('path', { d: td, fill: 'none', 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': Math.max(1, w * 0.85), 'stroke-dasharray': dash, opacity: 0.72, 'stroke-linecap': 'butt', 'stroke-linejoin': 'round' }));
+        appendTunnelPortals(gTun, pts, it.curved, t.from, t.to, w, t.kind, col, visStyle, lod);
+      });
     }
-    appendTextPath(defs, gL, it, d, -(w * 0.8 + 5), col, visStyle, lod);
-    gHit.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, w * 2 + 14), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:pointer` }));
+
+    appendTextPath(defs, gL, it, fullD, -(w * 0.8 + 5), col, visStyle, lod);
+    gHit.appendChild(createSvg('path', { d: fullD, fill:'none', 'data-shape-id': it.id, 'data-lod': lod, stroke:'transparent', 'stroke-width': Math.max(24, w * 2 + 14), 'data-id': it.id, class:'selectable-item', style: `${visStyle}cursor:pointer` }));
   });
-  g.append(defs, gHalo, gMain, gL, gHit);
+  g.append(defs, gHalo, gMain, gTun, gL, gHit);
+}
+
+export function renderOverpassesAndPins() {
+  if (!dom.viewportEl) return;
+  let gOvp = document.getElementById('layer-overpass');
+  let gPins = document.getElementById('layer-crossing-pins');
+  const draftEl = document.getElementById('layer-draft');
+  if (!gOvp) {
+    gOvp = createSvg('g', { id: 'layer-overpass' });
+    dom.viewportEl.insertBefore(gOvp, draftEl || null);
+  }
+  if (!gPins) {
+    gPins = createSvg('g', { id: 'layer-crossing-pins' });
+    dom.viewportEl.insertBefore(gPins, draftEl || null);
+  }
+  gOvp.innerHTML = '';
+  gPins.innerHTML = '';
+
+  const defs = createSvg('defs');
+  const gUnder = createSvg('g'), gTop = createSvg('g'), gBridge = createSvg('g');
+
+  // 1. 立体交差（道路・鉄道・河川を横断して上側を再描画＋橋／アンダーパス表記）
+  const overpasses = Array.isArray(state.roadOverpasses) ? state.roadOverpasses : [];
+  overpasses.forEach((ov, idx) => {
+    if (!ov || !ov.topId || !ov.bottomId) return;
+    const top = state.items[ov.topId], bot = state.items[ov.bottomId];
+    if (!top || !bot || !CROSSABLE_TYPES.has(top.type) || !CROSSABLE_TYPES.has(bot.type)) return;
+    if (isItemHidden(top) || isItemHidden(bot)) return;
+    if (!state.layers[top.type] || !state.layers[bot.type]) return;
+
+    const dTop = buildPathD(top.points, top.curved);
+    const dBot = buildPathD(bot.points, bot.curved);
+    if (!dTop || !dBot) return;
+
+    let cx = Number(ov.x), cy = Number(ov.y);
+    const curHits = findRoadIntersections(top, bot);
+    if (curHits.length) {
+      let bestPt = null, bestD = 90;
+      for (const h of curHits) {
+        const dist = Math.hypot(h.x - cx, h.y - cy);
+        if (dist < bestD) { bestD = dist; bestPt = h; }
+      }
+      if (bestPt) { cx = bestPt.x; cy = bestPt.y; }
+    }
+    if (!isFinite(cx) || !isFinite(cy)) return;
+
+    const topW = Math.max(0.5, Number(top.width ?? (top.type === 'rail' ? 5 : 6)));
+    const botW = Math.max(0.5, Number(bot.width ?? (bot.type === 'rail' ? 5 : 6)));
+    const clipR = Math.max(topW, botW) * 2.1 + 11;
+    const clipId = `ovp_clip_${idx}_${top.id.slice(-4)}`;
+    const cp = createSvg('clipPath', { id: clipId });
+    cp.appendChild(createSvg('circle', { cx: round1(cx), cy: round1(cy), r: round1(clipR) }));
+    defs.appendChild(cp);
+
+    const lod = top.lod || 'wide';
+    const visStyle = isLodVisible(lod) ? '' : 'display:none;';
+    const isSel = isItemSelected(top.id);
+    const selCol = (state.vertexMode === 'shift' || state.multiMoveUnlocked) ? '#0284c7' : '#4f46e5';
+
+    // 下側アンダーパス風（くぐり抜け点線＋半透明マスク）
+    if (ov.underpass) {
+      const uClipId = `und_clip_${idx}_${bot.id.slice(-4)}`;
+      const ucp = createSvg('clipPath', { id: uClipId });
+      ucp.appendChild(createSvg('circle', { cx: round1(cx), cy: round1(cy), r: round1(clipR * 1.15) }));
+      defs.appendChild(ucp);
+      const ug = createSvg('g', { 'clip-path': `url(#${uClipId})`, 'data-lod': bot.lod || 'wide', style: `${isLodVisible(bot.lod || 'wide') ? '' : 'display:none;'}pointer-events:none;` });
+      ug.appendChild(createSvg('path', { d: dBot, fill: 'none', stroke: MAPPLE_BG, 'stroke-width': botW + 5, opacity: 0.78 }));
+      ug.appendChild(createSvg('path', { d: dBot, fill: 'none', stroke: bot.borderColor || bot.color || '#334155', 'stroke-width': Math.max(1.4, botW * 0.7), 'stroke-dasharray': '4 3.5', opacity: 0.75 }));
+      gUnder.appendChild(ug);
+    }
+
+    // 上側の再描画
+    const cg = createSvg('g', { 'clip-path': `url(#${clipId})`, 'data-lod': lod, style: `${visStyle}pointer-events:none;` });
+    if (top.type === 'road') {
+      drawRoadCorePaths(cg, cg, top, dTop, isSel, selCol, visStyle, lod);
+    } else if (top.type === 'rail') {
+      drawRailCorePaths(cg, cg, top, dTop, isSel, selCol, visStyle, lod);
+    } else if (top.type === 'river') {
+      cg.appendChild(createSvg('path', { d: dTop, fill: 'none', stroke: '#ffffff', 'stroke-width': topW + 3.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+      cg.appendChild(createSvg('path', { d: dTop, fill: 'none', stroke: '#0284c7', 'stroke-width': topW + 1.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+      cg.appendChild(createSvg('path', { d: dTop, fill: 'none', stroke: isSel ? selCol : (top.color || '#7cc7ed'), 'stroke-width': topW, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    }
+    gTop.appendChild(cg);
+
+    // 橋の表記（両端ハの字・欄干）
+    if (ov.bridge) {
+      const ang = findTangentAngleNearPoint(top, cx, cy);
+      appendBridgeMark(gBridge, cx, cy, ang, topW, botW, visStyle, lod);
+    }
+  });
+
+  gOvp.append(defs, gUnder, gTop, gBridge);
+
+  // 2. 交差点ピン（道路・鉄道・河川を選択中、または「立体交差ピン表示」ON時に表示）
+  const selItem = state.items[state.selectedId];
+  const showPins = (state.tool === 'select' && selItem && CROSSABLE_TYPES.has(selItem.type)) || !!state.showAllRoadCrossings;
+  if (!showPins) return;
+
+  const crossables = Object.values(state.items).filter(it => it && CROSSABLE_TYPES.has(it.type) && !isItemHidden(it) && state.layers[it.type]);
+  const targetList = state.showAllRoadCrossings ? crossables : [selItem];
+  const crossings = [];
+  const seenKeys = new Set();
+
+  for (const rA of targetList) {
+    if (!rA) continue;
+    for (const rB of crossables) {
+      if (rA.id === rB.id) continue;
+      const pairKey = rA.id < rB.id ? `${rA.id}__${rB.id}` : `${rB.id}__${rA.id}`;
+      if (state.showAllRoadCrossings && seenKeys.has(pairKey)) continue;
+      seenKeys.add(pairKey);
+      const hits = findRoadIntersections(rA, rB);
+      for (const h of hits) {
+        const ov = findOverpassAt(rA.id, rB.id, h.x, h.y);
+        crossings.push({ idA: rA.id, idB: rB.id, x: h.x, y: h.y, ov });
+      }
+    }
+  }
+
+  const z = Math.max(0.15, state.zoom || 1);
+  const pinR = 11 / z;
+  crossings.forEach(c => {
+    const isOvp = !!c.ov;
+    const isBridge = !!(c.ov && c.ov.bridge);
+    const pg = createSvg('g', {
+      class: 'road-crossing-pin',
+      'data-cross-a': c.idA,
+      'data-cross-b': c.idB,
+      'data-cross-x': c.x,
+      'data-cross-y': c.y,
+      transform: `translate(${c.x}, ${c.y})`,
+      style: 'cursor:pointer;pointer-events:all;'
+    });
+    pg.appendChild(createSvg('circle', { cx: 0, cy: 0, r: pinR * 1.45, fill: 'transparent' }));
+    pg.appendChild(createSvg('circle', {
+      cx: 0, cy: 0, r: pinR,
+      fill: isBridge ? '#047857' : (isOvp ? '#059669' : '#ffffff'),
+      stroke: isOvp ? '#ffffff' : '#4f46e5',
+      'stroke-width': 2.2 / z,
+      opacity: 0.94
+    }));
+    const txt = createSvg('text', {
+      x: 0, y: 0.5 / z, 'text-anchor': 'middle', 'dominant-baseline': 'central',
+      'font-size': (isBridge ? 9.5 : 11) / z, 'font-weight': 900,
+      fill: isOvp ? '#ffffff' : '#4f46e5',
+      style: 'pointer-events:none;font-family:sans-serif;'
+    });
+    txt.textContent = isBridge ? '橋' : (isOvp ? '⇅' : '＋');
+    pg.appendChild(txt);
+    gPins.appendChild(pg);
+  });
 }
 
 export function renderLayer(type) {
@@ -493,6 +986,9 @@ export function renderDraftLayer() {
       if (isDelMode) {
         const xTxt = createSvg('text', { x: p.x, y: p.y, 'text-anchor': 'middle', 'dominant-baseline': 'central', fill: '#e11d48', 'font-size': 9 / z, 'font-weight': 900, 'pointer-events': 'none' });
         xTxt.textContent = '×'; vg.appendChild(xTxt);
+      } else if (sel.type === 'road' || sel.type === 'rail') {
+        const nTxt = createSvg('text', { x: p.x, y: p.y + 0.3 / z, 'text-anchor': 'middle', 'dominant-baseline': 'central', fill: isSelV ? '#ffffff' : '#1e3a8a', 'font-size': 7.5 / z, 'font-weight': 800, 'pointer-events': 'none' });
+        nTxt.textContent = String(i + 1); vg.appendChild(nTxt);
       }
       g.appendChild(vg);
     });
@@ -537,6 +1033,7 @@ export function exportMapImage() {
       const cGrid = clone.getElementById('gridRect'); if (cGrid && (hideGrid || !document.getElementById('gridToggle').checked)) cGrid.remove();
       const cBase = clone.getElementById('layer-baseimage'); if (cBase && hideBase) cBase.remove();
       const cDraft = clone.getElementById('layer-draft'); if (cDraft) cDraft.remove();
+      clone.querySelectorAll('.road-crossing-pin').forEach(el => el.remove());
       cVp.insertBefore(createSvg('rect', { x: box.x - 100, y: box.y - 100, width: box.w + 200, height: box.h + 200, fill: MAPPLE_BG }), cVp.firstChild);
 
       // 書き出し画像に縮尺バーを焼き込む
