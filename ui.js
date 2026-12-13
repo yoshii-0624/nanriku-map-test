@@ -7,9 +7,9 @@ import {
   isRoomOwner, isGoogleLoggedIn, canClaimRoomOwnership, markRoomUnlocked, normalizeHex,
   getStationBadges, getItemDisplayTitle, getAllCategories, clientToWorld,
   saveUnitMode, saveScaleHud, pxToMeters, metersToPx, formatMeters, formatDistance,
-  calcPathLengthPx, pickNiceScaleMeters
+  calcPathLengthPx, pickNiceScaleMeters, isPolygonType
 } from "./state.js";
-import { mergeOverlappingTerrains, createShapePoints } from "./geometry.js";
+import { mergeOverlappingTerrains, createShapePoints, getEffectiveHandles } from "./geometry.js";
 import {
   tryOpenRoom, registerMapEntry, deleteMapEntry, migrateMapId, subscribeRoom,
   saveItem, saveItemsBatch, deleteItem, deleteItemsBatch, saveMeta,
@@ -20,7 +20,7 @@ import {
   updateViewport, updateLodVisibility, applyLayerOrder,
   renderAll, renderBaseImages, renderDraftLayer, exportMapImage, renderScaleHud,
   renderRoads, renderOverpassesAndPins, findRoadIntersections, findOverpassAt,
-  findAllCrossingsForItem, normalizeTunnels
+  findAllCrossingsForItem, normalizeTunnels, scheduleDragRender
 } from "./render.js";
 import { initAIAssistant } from "./aiAssistant.js?v=5";
 
@@ -3832,11 +3832,50 @@ export function initUIEvents() {
   updateEditLockUI();
 
 
-  // ==================== 交差点ピンタップ＆立体交差モーダル ====================
+  // ==================== 頂点優先判定・交差点ピンタップ・PCマウス直接移動 ====================
+  const isNearSelectedVertexOrHandle = (worldPt) => {
+    if (state.tool !== 'select' || state.selectedIds.length !== 1) return false;
+    const sel = state.items[state.selectedId];
+    if (!sel) return false;
+    const z = Math.max(0.15, state.zoom || 1);
+    const pts = toArraySafe(sel.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
+    if (pts.length >= 2 && state.vertexMode !== 'shift') {
+      const vHitR = 16 / z;
+      for (let i = 0; i < pts.length; i++) {
+        if (Math.hypot(worldPt.x - pts[i].x, worldPt.y - pts[i].y) <= vHitR) return true;
+      }
+      if (state.vertexMode === 'curve' && sel.curved && state.selectedVertexIdx !== null && pts[state.selectedVertexIdx]) {
+        const idx = state.selectedVertexIdx;
+        const p = pts[idx];
+        const { hIn, hOut } = getEffectiveHandles(pts, idx, isPolygonType(sel.type));
+        if (Math.hypot(worldPt.x - (p.x + hIn.x), worldPt.y - (p.y + hIn.y)) <= vHitR) return true;
+        if (Math.hypot(worldPt.x - (p.x + hOut.x), worldPt.y - (p.y + hOut.y)) <= vHitR) return true;
+      }
+    } else if (sel.type === 'text' && typeof sel.x === 'number' && typeof sel.y === 'number') {
+      const isVert = !!sel.vertical;
+      const boxLen = getEffectiveTextBoxWidth(sel);
+      const rad = -((sel.rotate || 0) * Math.PI) / 180;
+      const dx = worldPt.x - sel.x, dy = worldPt.y - sel.y;
+      const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+      const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+      const half = boxLen / 2;
+      const hHitR = 14 / z;
+      if (isVert) {
+        if (Math.hypot(lx, ly + half) <= hHitR || Math.hypot(lx, ly - half) <= hHitR) return true;
+      } else {
+        if (Math.hypot(lx + half, ly) <= hHitR || Math.hypot(lx - half, ly) <= hHitR) return true;
+      }
+    }
+    return false;
+  };
+
   if (dom.svgEl) {
+    // 1. 交差点ピンタップ（ただし選択中の頂点・ハンドル近傍では頂点操作を最優先）
     dom.svgEl.addEventListener('pointerdown', e => {
       const pin = e.target?.closest?.('.road-crossing-pin');
       if (!pin) return;
+      const w = clientToWorld(e.clientX, e.clientY);
+      if (isNearSelectedVertexOrHandle(w)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       const idA = pin.getAttribute('data-cross-a');
@@ -3845,6 +3884,216 @@ export function initUIEvents() {
       const y = parseFloat(pin.getAttribute('data-cross-y'));
       if (idA && idB && isFinite(x) && isFinite(y)) {
         openCrossingModal(idA, idB, x, y);
+      }
+    }, true);
+
+    // 2. パソコン（マウス）専用：ボタン切替なしで「本体ドラッグ＝移動」「余白/中ボタン/Spaceドラッグ＝地図パン」
+    let spacePanActive = false;
+    let pcDrag = null;
+    let suppressNextPcClick = false;
+
+    const isEditableInputFocused = () => {
+      const ae = document.activeElement;
+      if (!ae) return false;
+      const tag = (ae.tagName || '').toUpperCase();
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ae.isContentEditable;
+    };
+
+    window.addEventListener('keydown', e => {
+      if (e.code === 'Space' && !isEditableInputFocused()) {
+        spacePanActive = true;
+        dom.containerEl?.classList.add('cursor-pan');
+      }
+    });
+    window.addEventListener('keyup', e => {
+      if (e.code === 'Space') {
+        spacePanActive = false;
+        if (!pcDrag) dom.containerEl?.classList.remove('cursor-pan');
+      }
+    });
+    window.addEventListener('blur', () => {
+      spacePanActive = false;
+      pcDrag = null;
+      dom.containerEl?.classList.remove('cursor-pan', 'cursor-panning');
+    });
+
+    dom.svgEl.addEventListener('pointerdown', e => {
+      if (e.pointerType !== 'mouse') return;
+      if (state.eyedropperCallback || state.dragBaseMode) return;
+
+      // 中ボタン（ホイール押し込み）または Space+左ドラッグは、どのツールでも即座に地図パン
+      if (e.button === 1 || (spacePanActive && e.button === 0)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        pcDrag = {
+          kind: 'pan',
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          origPanX: state.panX,
+          origPanY: state.panY,
+          moved: true,
+          deselectOnClick: false
+        };
+        dom.containerEl?.classList.add('cursor-panning');
+        try { dom.svgEl.setPointerCapture(e.pointerId); } catch (_) {}
+        return;
+      }
+
+      if (e.button !== 0 || state.tool !== 'select') return;
+      if (e.target?.closest?.('.vertex-handle, .bezier-handle')) return;
+
+      const w = clientToWorld(e.clientX, e.clientY);
+      const pin = e.target?.closest?.('.road-crossing-pin');
+      if (pin && !isNearSelectedVertexOrHandle(w)) return;
+      if (isNearSelectedVertexOrHandle(w)) return;
+
+      const hitEl = e.target?.closest?.('[data-shape-id], [data-point-id], [data-id], [data-item-id]');
+      const hitId = hitEl?.getAttribute('data-shape-id')
+        || hitEl?.getAttribute('data-point-id')
+        || hitEl?.getAttribute('data-id')
+        || hitEl?.getAttribute('data-item-id');
+
+      // A) 選択中の1オブジェクト本体（頂点以外）をドラッグ → ボタン切替なしでそのまま全体移動
+      if (state.selectedIds.length === 1 && hitId && hitId === state.selectedId) {
+        const sel = state.items[state.selectedId];
+        if (!sel || !canEditCurrentRoom()) return;
+        const pts = toArraySafe(sel.points);
+        const isLineOrPoly = pts.length >= 2;
+        const isPoint = ['station', 'symbol', 'text', 'image'].includes(sel.type);
+
+        if (isLineOrPoly && (state.vertexMode === 'move' || state.vertexMode === 'curve')) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          pcDrag = {
+            kind: 'move-line',
+            pointerId: e.pointerId,
+            itemId: sel.id,
+            startX: e.clientX,
+            startY: e.clientY,
+            origPoints: JSON.parse(JSON.stringify(pts)),
+            origRings: Array.isArray(sel.rings) ? JSON.parse(JSON.stringify(sel.rings)) : null,
+            moved: false,
+            historyRecorded: false
+          };
+          try { dom.svgEl.setPointerCapture(e.pointerId); } catch (_) {}
+          return;
+        }
+        if (isPoint && !state.pointMoveUnlocked) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          pcDrag = {
+            kind: 'move-point',
+            pointerId: e.pointerId,
+            itemId: sel.id,
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: sel.x || 0,
+            origY: sel.y || 0,
+            moved: false,
+            historyRecorded: false
+          };
+          try { dom.svgEl.setPointerCapture(e.pointerId); } catch (_) {}
+          return;
+        }
+        return;
+      }
+
+      // B) 何もない余白のドラッグ → 頂点編集を維持したまま地図をパン移動（クリックだけなら選択解除）
+      if (!hitId) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        pcDrag = {
+          kind: 'pan',
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          origPanX: state.panX,
+          origPanY: state.panY,
+          moved: false,
+          deselectOnClick: state.selectedIds.length > 0
+        };
+        try { dom.svgEl.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+    }, true);
+
+    window.addEventListener('pointermove', e => {
+      if (!pcDrag || e.pointerId !== pcDrag.pointerId) return;
+      const dxScreen = e.clientX - pcDrag.startX;
+      const dyScreen = e.clientY - pcDrag.startY;
+      if (!pcDrag.moved && Math.hypot(dxScreen, dyScreen) < 4) return;
+      pcDrag.moved = true;
+
+      if (pcDrag.kind === 'pan') {
+        dom.containerEl?.classList.add('cursor-panning');
+        state.panX = pcDrag.origPanX + dxScreen;
+        state.panY = pcDrag.origPanY + dyScreen;
+        updateViewport();
+        return;
+      }
+
+      const it = state.items[pcDrag.itemId];
+      if (!it) return;
+      if (!pcDrag.historyRecorded) {
+        recordHistory();
+        pcDrag.historyRecorded = true;
+      }
+      const z = Math.max(0.05, state.zoom || 1);
+      const dwx = dxScreen / z;
+      const dwy = dyScreen / z;
+
+      if (pcDrag.kind === 'move-line') {
+        it.points = pcDrag.origPoints.map(p => ({ ...p, x: round1(p.x + dwx), y: round1(p.y + dwy) }));
+        if (pcDrag.origRings && pcDrag.origRings.length >= 2) {
+          it.rings = pcDrag.origRings.map(r => toArraySafe(r).map(p => ({ ...p, x: round1(p.x + dwx), y: round1(p.y + dwy) })));
+        } else if (it.type === 'terrain') {
+          delete it.rings;
+        }
+        scheduleDragRender(it);
+        renderDraftLayer();
+      } else if (pcDrag.kind === 'move-point') {
+        it.x = round1(pcDrag.origX + dwx);
+        it.y = round1(pcDrag.origY + dwy);
+        scheduleDragRender(it);
+      }
+    }, true);
+
+    const finishPcDrag = e => {
+      if (!pcDrag || e.pointerId !== pcDrag.pointerId) return;
+      const drag = pcDrag;
+      pcDrag = null;
+      dom.containerEl?.classList.remove('cursor-panning');
+      if (!spacePanActive) dom.containerEl?.classList.remove('cursor-pan');
+      try { dom.svgEl.releasePointerCapture(drag.pointerId); } catch (_) {}
+
+      if (drag.moved) {
+        suppressNextPcClick = true;
+        setTimeout(() => { suppressNextPcClick = false; }, 120);
+        if (drag.kind === 'move-line' || drag.kind === 'move-point') {
+          const it = state.items[drag.itemId];
+          if (it) {
+            saveItem(it);
+            renderAll();
+            renderRightPanel();
+          }
+        } else if (drag.kind === 'pan') {
+          renderDraftLayer();
+        }
+      } else if (drag.kind === 'pan' && drag.deselectOnClick) {
+        setSelectionIds([]);
+        updateSelectionBars();
+        renderAll();
+        renderRightPanel();
+      }
+    };
+
+    window.addEventListener('pointerup', finishPcDrag, true);
+    window.addEventListener('pointercancel', finishPcDrag, true);
+    dom.svgEl.addEventListener('click', e => {
+      if (suppressNextPcClick) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        suppressNextPcClick = false;
       }
     }, true);
   }
