@@ -745,24 +745,69 @@ export function renderLayer(type) {
   const defs = (type === 'river' || type === 'boundary') ? createSvg('defs') : null;
   if (defs) g.appendChild(defs);
 
-  Object.values(state.items).filter(it => it.type === type).sort((a, b) => (a.zIndex || 0) - (b.zIndex || 0)).forEach(it => {
+  const getTypeSortRank = (it) => {
+    if (type === 'boundary') {
+      // 丁目界（chome）は住所・町名界（town）の下側に描画する
+      if (it.boundaryRank === 'chome') return 0;
+      if (it.boundaryRank === 'town') return 2;
+      return 1;
+    }
+    if (type === 'terrain') {
+      // 通常地形 → 町名エリア → 丁目エリア の順に薄く重ねる
+      if (it.districtRank === 'town') return 1;
+      if (it.districtRank === 'chome') return 2;
+      return 0;
+    }
+    return 0;
+  };
+
+  Object.values(state.items)
+    .filter(it => it.type === type)
+    .sort((a, b) => (getTypeSortRank(a) - getTypeSortRank(b)) || ((a.zIndex || 0) - (b.zIndex || 0)))
+    .forEach(it => {
     if (isItemHidden(it)) return;
     const isSel = isItemSelected(it.id), lod = it.lod || 'wide', visStyle = isLodVisible(lod) ? '' : 'display:none;';
     const selCol = (state.vertexMode === 'shift' || state.pointMoveUnlocked || state.multiMoveUnlocked) ? '#0284c7' : '#4f46e5';
 
     if (type === 'terrain') {
-      const tDef = TERRAIN_TYPES[it.terrainType] || TERRAIN_TYPES.plain, isDist = !!tDef.isDistrict;
+      const tDef = TERRAIN_TYPES[it.terrainType] || TERRAIN_TYPES.plain;
+      const isDist = !!tDef.isDistrict || !!it.districtRank || !!it.customFill;
       const d = buildTerrainPathD(it); if (!d) return;
       const pts = toArraySafe(it.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
+      const fillCol = it.customFill || tDef.color;
+      const strokeCol = it.customStroke !== undefined ? it.customStroke : (it.customFill ? 'none' : tDef.stroke);
+      const fillOp = it.customOpacity !== undefined ? Math.max(0.05, Math.min(1, Number(it.customOpacity) / 100)) : (isDist ? 0.35 : 0.85);
       const tg = createSvg('g', { 'data-lod': lod, style: visStyle });
       tg.appendChild(createSvg('path', {
-        d, fill: tDef.color, 'fill-rule':'evenodd', 'data-shape-id': it.id, stroke: isSel ? selCol : tDef.stroke,
-        'stroke-width': isSel ? 3 : (isDist ? 1.6 : 1.2), 'stroke-dasharray': isDist ? '5 3' : '', opacity: isDist ? 0.35 : 0.85,
+        d, fill: fillCol, 'fill-rule':'evenodd', 'data-shape-id': it.id,
+        stroke: isSel ? selCol : strokeCol,
+        'stroke-width': isSel ? 3 : (strokeCol === 'none' ? 0 : (isDist ? 1.4 : 1.2)),
+        'stroke-dasharray': (isDist && !it.customFill) ? '5 3' : '',
+        'fill-opacity': fillOp,
+        'stroke-opacity': isSel ? 1 : (isDist ? 0.65 : 0.85),
         'data-id': it.id, class: 'selectable-item', 'pointer-events': 'all'
       }));
       if (it.name && pts.length >= 3) {
-        const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length, cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
-        const tx = createSvg('text', { 'data-terrain-label': it.id, x: cx, y: cy, 'text-anchor':'middle', 'dominant-baseline':'central', 'font-size': 13, 'font-weight': 700, fill: '#475569', class:'map-halo-sm', 'pointer-events':'none' });
+        // 面積重心（ポリゴン形状が凹んでいてもなるべく中央寄り）を計算
+        let cx = 0, cy = 0, area2 = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const p0 = pts[i], p1 = pts[(i + 1) % pts.length];
+          const cr = p0.x * p1.y - p1.x * p0.y;
+          area2 += cr;
+          cx += (p0.x + p1.x) * cr;
+          cy += (p0.y + p1.y) * cr;
+        }
+        if (Math.abs(area2) > 1e-3) { cx /= (3 * area2); cy /= (3 * area2); }
+        else { cx = pts.reduce((s, p) => s + p.x, 0) / pts.length; cy = pts.reduce((s, p) => s + p.y, 0) / pts.length; }
+        const lblFs = it.labelSize || (it.districtRank === 'town' ? 15 : (it.districtRank === 'chome' ? 12 : 13));
+        const lblCol = it.labelColor || (it.districtRank === 'town' ? '#9f1239' : (it.districtRank === 'chome' ? '#be185d' : '#475569'));
+        const tx = createSvg('text', {
+          'data-terrain-label': it.id, x: round1(cx), y: round1(cy),
+          'text-anchor':'middle', 'dominant-baseline':'central',
+          'font-size': lblFs, 'font-weight': 700, fill: lblCol,
+          class:'map-halo-sm', 'pointer-events':'none',
+          style: 'font-family:"hiragino-kaku-gothic-pron","Noto Sans JP",sans-serif;'
+        });
         tx.textContent = it.name; tg.appendChild(tx);
       }
       g.appendChild(tg);
@@ -829,11 +874,14 @@ export function renderLayer(type) {
     } else if (type === 'boundary') {
       const d = buildPathD(it.points, it.curved); if (!d) return;
       const w = it.width || 2.5, bg = createSvg('g', { 'data-lod': lod, style: visStyle });
-      if (isSel) bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: selCol, 'stroke-width': w + 5, opacity: 0.4 }));
-      bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: it.color||'#94a3b8', 'stroke-width': w, 'stroke-dasharray': it.dash || '' }));
-      if (it.doubleLine) bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke:'#ffffff', 'stroke-width': Math.max(1, w * 0.4) }));
+      if (isSel) bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: selCol, 'stroke-width': w + 5, opacity: 0.4, 'pointer-events': 'none' }));
+      if (it.boundaryRank === 'town') {
+        bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: '#ffffff', 'stroke-width': w + 2.2, opacity: 0.85, 'stroke-linecap':'round', 'stroke-linejoin':'round', 'pointer-events': 'none' }));
+      }
+      bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke: it.color||'#94a3b8', 'stroke-width': w, 'stroke-dasharray': it.dash || '', 'stroke-linecap':'round', 'stroke-linejoin':'round', opacity: it.boundaryRank === 'chome' ? 0.85 : 1, 'data-id': it.id, class:'selectable-item', 'pointer-events': 'stroke', style: 'cursor:pointer' }));
+      if (it.doubleLine) bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke:'#ffffff', 'stroke-width': Math.max(1, w * 0.4), 'pointer-events': 'none' }));
       appendTextPath(defs, bg, it, d, 3.5, it.color || '#64748b', visStyle, lod);
-      bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke:'transparent', 'stroke-width': 24, 'data-id': it.id, class:'selectable-item', style: 'cursor:pointer' }));
+      bg.appendChild(createSvg('path', { d, fill:'none', 'data-shape-id': it.id, stroke:'transparent', 'stroke-width': Math.max(28, w + 18), 'stroke-linecap':'round', 'stroke-linejoin':'round', 'data-id': it.id, class:'selectable-item', 'pointer-events': 'stroke', style: 'cursor:pointer' }));
       g.appendChild(bg);
     } else if (type === 'station') {
       const sg = createSvg('g', { transform: `translate(${it.x}, ${it.y})`, 'data-point-id': it.id, 'data-id': it.id, 'data-lod': lod, class:'selectable-item', style: `${visStyle}cursor:pointer` });
@@ -1077,6 +1125,7 @@ export function exportMapImage() {
       const cGrid = clone.getElementById('gridRect'); if (cGrid && (hideGrid || !document.getElementById('gridToggle').checked)) cGrid.remove();
       const cBase = clone.getElementById('layer-baseimage'); if (cBase && hideBase) cBase.remove();
       const cDraft = clone.getElementById('layer-draft'); if (cDraft) cDraft.remove();
+      const cAssist = clone.getElementById('layer-road-assist'); if (cAssist) cAssist.remove();
       clone.querySelectorAll('.road-crossing-pin').forEach(el => el.remove());
       cVp.insertBefore(createSvg('rect', { x: box.x - 100, y: box.y - 100, width: box.w + 200, height: box.h + 200, fill: MAPPLE_BG }), cVp.firstChild);
 
