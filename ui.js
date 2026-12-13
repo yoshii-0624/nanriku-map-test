@@ -7,7 +7,7 @@ import {
   isRoomOwner, isGoogleLoggedIn, canClaimRoomOwnership, markRoomUnlocked, normalizeHex,
   getStationBadges, getItemDisplayTitle, getAllCategories, clientToWorld,
   saveUnitMode, saveScaleHud, pxToMeters, metersToPx, formatMeters, formatDistance,
-  calcPathLengthPx, pickNiceScaleMeters, isPolygonType
+  calcPathLengthPx, pickNiceScaleMeters, isPolygonType, createSvg, isItemHidden
 } from "./state.js";
 import { mergeOverlappingTerrains, createShapePoints, getEffectiveHandles } from "./geometry.js";
 import {
@@ -20,7 +20,7 @@ import {
   updateViewport, updateLodVisibility, applyLayerOrder,
   renderAll, renderBaseImages, renderDraftLayer, exportMapImage, renderScaleHud,
   renderRoads, renderOverpassesAndPins, findRoadIntersections, findOverpassAt,
-  findAllCrossingsForItem, normalizeTunnels, scheduleDragRender
+  findAllCrossingsForItem, normalizeTunnels, scheduleDragRender, sampleRoadPolyline
 } from "./render.js";
 import { initAIAssistant } from "./aiAssistant.js?v=5";
 
@@ -1565,7 +1565,8 @@ function ensurePassThroughStyle() {
     }
     svg.tool-pass-through #layer-crossing-pins,
     svg.tool-pass-through .road-crossing-pin,
-    svg.tool-pass-through .road-crossing-pin * {
+    svg.tool-pass-through .road-crossing-pin *,
+    svg.tool-pass-through #layer-road-assist .road-block-poly {
       pointer-events: all !important;
     }
   `;
@@ -1579,6 +1580,844 @@ export function syncCanvasPointerMode() {
   if (!dom.svgEl) return;
   const shouldPassThrough = state.tool !== 'select' && !state.eyedropperCallback;
   dom.svgEl.classList.toggle('tool-pass-through', shouldPassThrough);
+}
+
+
+// ==================== 道路区画（町名・丁目エリア）＆路面電車（併用軌道）アシスト ====================
+const AREA_PASTEL_PALETTE = [
+  { name: '薄桃', fill: '#fbcfe8', label: '#9f1239' },
+  { name: '薄水', fill: '#bae6fd', label: '#075985' },
+  { name: '薄黄', fill: '#fef08a', label: '#854d0e' },
+  { name: '薄緑', fill: '#bbf7d0', label: '#166534' },
+  { name: '薄紫', fill: '#e9d5ff', label: '#6b21a8' },
+  { name: '薄橙', fill: '#fed7aa', label: '#9a3412' }
+];
+
+const blockMode = {
+  active: false,
+  rank: 'town', // 'town'（住所・町名） | 'chome'（丁目）
+  name: '',
+  fillColor: '#fbcfe8',
+  labelColor: '#9f1239',
+  opacity: 32,
+  labelSize: 15,
+  autoBoundary: true,
+  includeRiver: true,
+  includeRail: false,
+  includeBoundary: false,
+  blocks: [],
+  selectedIndices: new Set()
+};
+
+const tramMode = {
+  active: false,
+  wholeRoad: false,
+  segments: [], // [{ roadId, pts }]
+  anchor: null  // { roadId, dist, x, y, poly }
+};
+
+function getRoadAssistLayer() {
+  if (!dom.viewportEl) return null;
+  let g = document.getElementById('layer-road-assist');
+  if (!g) {
+    const draftEl = document.getElementById('layer-draft');
+    g = createSvg('g', { id: 'layer-road-assist' });
+    dom.viewportEl.insertBefore(g, draftEl || null);
+  }
+  return g;
+}
+
+function clearRoadAssistOverlay() {
+  const g = document.getElementById('layer-road-assist');
+  if (g) g.innerHTML = '';
+}
+
+function exitRoadAssistModes(silent = true) {
+  const wasActive = blockMode.active || tramMode.active;
+  blockMode.active = false;
+  blockMode.blocks = [];
+  blockMode.selectedIndices.clear();
+  tramMode.active = false;
+  tramMode.segments = [];
+  tramMode.anchor = null;
+  clearRoadAssistOverlay();
+  if (wasActive && !silent) renderRightPanel();
+}
+
+function simplifyPolylinePts(pts, eps = 1.5) {
+  if (!Array.isArray(pts) || pts.length <= 2) return pts || [];
+  const perpDist = (p, a, b) => {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const l2 = dx * dx + dy * dy;
+    if (l2 < 1e-8) return Math.hypot(p.x - a.x, p.y - a.y);
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+    return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+  };
+  const dp = (arr) => {
+    if (arr.length <= 2) return arr;
+    let maxD = -1, idx = 0;
+    const a = arr[0], b = arr[arr.length - 1];
+    for (let i = 1; i < arr.length - 1; i++) {
+      const d = perpDist(arr[i], a, b);
+      if (d > maxD) { maxD = d; idx = i; }
+    }
+    if (maxD > eps) {
+      const l = dp(arr.slice(0, idx + 1));
+      const r = dp(arr.slice(idx));
+      return [...l.slice(0, -1), ...r];
+    }
+    return [a, b];
+  };
+  return dp(pts).map(p => ({ x: round1(p.x), y: round1(p.y) }));
+}
+
+function segIntersectStrict(a, b, c, d) {
+  const dx1 = b.x - a.x, dy1 = b.y - a.y;
+  const dx2 = d.x - c.x, dy2 = d.y - c.y;
+  const denom = dx1 * dy2 - dy1 * dx2;
+  if (Math.abs(denom) < 1e-6) return null;
+  const t = ((c.x - a.x) * dy2 - (c.y - a.y) * dx2) / denom;
+  const u = ((c.x - a.x) * dy1 - (c.y - a.y) * dx1) / denom;
+  if (t < -1e-4 || t > 1 + 1e-4 || u < -1e-4 || u > 1 + 1e-4) return null;
+  const tc = Math.max(0, Math.min(1, t)), uc = Math.max(0, Math.min(1, u));
+  return { t: tc, u: uc, x: a.x + tc * dx1, y: a.y + tc * dy1 };
+}
+
+function projectPointToSeg(p, a, b) {
+  const vx = b.x - a.x, vy = b.y - a.y;
+  const l2 = vx * vx + vy * vy;
+  if (l2 < 1e-8) return { x: a.x, y: a.y, t: 0, dist: Math.hypot(p.x - a.x, p.y - a.y) };
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * vx + (p.y - a.y) * vy) / l2));
+  const x = a.x + t * vx, y = a.y + t * vy;
+  return { x, y, t, dist: Math.hypot(p.x - x, p.y - y) };
+}
+
+// 道路（＋河川・鉄道・境界線）のネットワークから最小閉領域（街区ポリゴン）を自動抽出
+function computeRoadBlocks() {
+  const types = new Set(['road']);
+  if (blockMode.includeRiver) types.add('river');
+  if (blockMode.includeRail) types.add('rail');
+  if (blockMode.includeBoundary) types.add('boundary');
+
+  const polylines = [];
+  Object.values(state.items).forEach(it => {
+    if (!it || !types.has(it.type) || isItemHidden(it) || !state.layers[it.type]) return;
+    const poly = sampleRoadPolyline(it, 5);
+    if (poly.length >= 2) polylines.push(poly);
+  });
+  if (!polylines.length) { blockMode.blocks = []; return; }
+
+  // 1. 線分リスト化＋T字の微小隙間（10px以内）を自動接続
+  const segs = [];
+  polylines.forEach((poly, pIdx) => {
+    for (let i = 0; i < poly.length - 1; i++) {
+      const a = poly[i], b = poly[i + 1];
+      if (Math.hypot(b.x - a.x, b.y - a.y) > 0.5) segs.push({ a, b, pIdx });
+    }
+  });
+
+  const extraSegs = [];
+  polylines.forEach((poly, pIdx) => {
+    [poly[0], poly[poly.length - 1]].forEach(ep => {
+      let best = null, bestD = 12;
+      for (const s of segs) {
+        if (s.pIdx === pIdx) continue;
+        const pr = projectPointToSeg(ep, s.a, s.b);
+        if (pr.dist > 0.4 && pr.dist < bestD) { bestD = pr.dist; best = pr; }
+      }
+      if (best) extraSegs.push({ a: ep, b: { x: best.x, y: best.y }, pIdx: -1 });
+    });
+  });
+  extraSegs.forEach(s => segs.push(s));
+
+  // 2. すべての線分交点で分割
+  const splits = segs.map(() => [0, 1]);
+  const nSeg = segs.length;
+  for (let i = 0; i < nSeg; i++) {
+    const s1 = segs[i];
+    const min1x = Math.min(s1.a.x, s1.b.x) - 1, max1x = Math.max(s1.a.x, s1.b.x) + 1;
+    const min1y = Math.min(s1.a.y, s1.b.y) - 1, max1y = Math.max(s1.a.y, s1.b.y) + 1;
+    for (let j = i + 1; j < nSeg; j++) {
+      const s2 = segs[j];
+      if (max1x < Math.min(s2.a.x, s2.b.x) - 1 || min1x > Math.max(s2.a.x, s2.b.x) + 1) continue;
+      if (max1y < Math.min(s2.a.y, s2.b.y) - 1 || min1y > Math.max(s2.a.y, s2.b.y) + 1) continue;
+      const hit = segIntersectStrict(s1.a, s1.b, s2.a, s2.b);
+      if (hit) {
+        if (hit.t > 1e-3 && hit.t < 1 - 1e-3) splits[i].push(hit.t);
+        if (hit.u > 1e-3 && hit.u < 1 - 1e-3) splits[j].push(hit.u);
+      }
+    }
+  }
+
+  // 3. 近接頂点クラスタリング（6px以内を同一ノードに統合）
+  const nodes = [];
+  const SNAP_R = 6;
+  const getNodeId = (x, y) => {
+    for (let i = 0; i < nodes.length; i++) {
+      if (Math.hypot(nodes[i].x - x, nodes[i].y - y) <= SNAP_R) return i;
+    }
+    nodes.push({ x: round1(x), y: round1(y) });
+    return nodes.length - 1;
+  };
+
+  const edgeSet = new Set();
+  const adj = new Map();
+  const addUndirectedEdge = (u, v) => {
+    if (u === v) return;
+    const key = u < v ? `${u}_${v}` : `${v}_${u}`;
+    if (edgeSet.has(key)) return;
+    edgeSet.add(key);
+    if (!adj.has(u)) adj.set(u, new Set());
+    if (!adj.has(v)) adj.set(v, new Set());
+    adj.get(u).add(v);
+    adj.get(v).add(u);
+  };
+
+  for (let i = 0; i < nSeg; i++) {
+    const s = segs[i];
+    const ts = splits[i].sort((a, b) => a - b);
+    let prevNode = getNodeId(s.a.x, s.a.y);
+    for (let k = 1; k < ts.length; k++) {
+      if (ts[k] - ts[k - 1] < 1e-4) continue;
+      const t = ts[k];
+      const nx = s.a.x + (s.b.x - s.a.x) * t;
+      const ny = s.a.y + (s.b.y - s.a.y) * t;
+      const curNode = getNodeId(nx, ny);
+      addUndirectedEdge(prevNode, curNode);
+      prevNode = curNode;
+    }
+  }
+
+  // 4. 行き止まり（次数1のひげ線）を反復除去
+  const queue = [];
+  adj.forEach((nbrs, u) => { if (nbrs.size <= 1) queue.push(u); });
+  while (queue.length) {
+    const u = queue.shift();
+    const nbrs = adj.get(u);
+    if (!nbrs || nbrs.size > 1) continue;
+    for (const v of [...nbrs]) {
+      nbrs.delete(v);
+      const vn = adj.get(v);
+      if (vn) {
+        vn.delete(u);
+        if (vn.size === 1) queue.push(v);
+      }
+    }
+    adj.delete(u);
+  }
+
+  // 5. 各ノードで隣接ノードを角度昇順にソートし、半辺の最小閉ループ（街区）を抽出
+  const sortedAdj = new Map();
+  adj.forEach((nbrs, u) => {
+    if (nbrs.size < 2) return;
+    const nu = nodes[u];
+    const arr = [...nbrs].sort((a, b) => {
+      const angA = Math.atan2(nodes[a].y - nu.y, nodes[a].x - nu.x);
+      const angB = Math.atan2(nodes[b].y - nu.y, nodes[b].x - nu.x);
+      return angA - angB;
+    });
+    sortedAdj.set(u, arr);
+  });
+
+  const visitedHalf = new Set();
+  const rawFaces = [];
+  sortedAdj.forEach((nbrs, startU) => {
+    nbrs.forEach(startV => {
+      const hKey = `${startU}->${startV}`;
+      if (visitedHalf.has(hKey)) return;
+      const ring = [];
+      let u = startU, v = startV, guard = 0;
+      while (guard++ < 400) {
+        const k = `${u}->${v}`;
+        if (visitedHalf.has(k)) break;
+        visitedHalf.add(k);
+        ring.push(u);
+        const vNbrs = sortedAdj.get(v);
+        if (!vNbrs || vNbrs.length < 2) { ring.length = 0; break; }
+        const backIdx = vNbrs.indexOf(u);
+        if (backIdx === -1) { ring.length = 0; break; }
+        const nextW = vNbrs[(backIdx - 1 + vNbrs.length) % vNbrs.length];
+        u = v; v = nextW;
+        if (u === startU && v === startV) break;
+      }
+      if (ring.length >= 3 && u === startU && v === startV) {
+        const pts = ring.map(id => ({ x: nodes[id].x, y: nodes[id].y }));
+        let area2 = 0, cx = 0, cy = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const p0 = pts[i], p1 = pts[(i + 1) % pts.length];
+          const cr = p0.x * p1.y - p1.x * p0.y;
+          area2 += cr;
+          cx += (p0.x + p1.x) * cr;
+          cy += (p0.y + p1.y) * cr;
+        }
+        const signedArea = area2 / 2;
+        if (signedArea > 120) {
+          rawFaces.push({
+            pts: simplifyPolylinePts(pts, 1.0),
+            area: signedArea,
+            cx: round1(cx / (3 * area2)),
+            cy: round1(cy / (3 * area2))
+          });
+        }
+      }
+    });
+  });
+
+  blockMode.blocks = rawFaces.filter(f => f.pts.length >= 3);
+  blockMode.selectedIndices.clear();
+}
+
+function renderRoadBlocksOverlay() {
+  const g = getRoadAssistLayer();
+  if (!g) return;
+  g.innerHTML = '';
+  if (!blockMode.active) return;
+
+  const z = Math.max(0.15, state.zoom || 1);
+  blockMode.blocks.forEach((blk, idx) => {
+    const isSel = blockMode.selectedIndices.has(idx);
+    const d = blk.pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ') + ' Z';
+    const path = createSvg('path', {
+      d,
+      class: 'road-block-poly',
+      'data-block-idx': idx,
+      fill: isSel ? blockMode.fillColor : 'rgba(99, 102, 241, 0.08)',
+      'fill-opacity': isSel ? Math.max(0.28, (blockMode.opacity || 32) / 100 + 0.15) : 1,
+      stroke: isSel ? (blockMode.rank === 'town' ? '#e11d48' : '#ec4899') : '#6366f1',
+      'stroke-width': (isSel ? 3 : 1.6) / z,
+      'stroke-dasharray': isSel ? '' : `${5 / z} ${4 / z}`,
+      style: 'cursor:pointer;pointer-events:all;'
+    });
+    g.appendChild(path);
+
+    if (isSel) {
+      const badge = createSvg('text', {
+        x: blk.cx, y: blk.cy, 'text-anchor': 'middle', 'dominant-baseline': 'central',
+        'font-size': 12 / z, 'font-weight': 800,
+        fill: blockMode.labelColor || '#9f1239',
+        class: 'map-halo-sm', 'pointer-events': 'none'
+      });
+      badge.textContent = blockMode.name.trim() || (blockMode.rank === 'town' ? '町名' : '丁目');
+      g.appendChild(badge);
+    }
+  });
+}
+
+function incrementChomeName(name) {
+  const s = (name || '').trim();
+  if (!s) return '';
+  return s.replace(/(\d+)(丁目)?$/, (_, num, suf) => `${Number(num) + 1}${suf || ''}`);
+}
+
+function confirmRoadBlockArea() {
+  if (!requireEditUnlocked()) return;
+  const indices = [...blockMode.selectedIndices].filter(i => blockMode.blocks[i]);
+  if (!indices.length) { showToast('地図上の道路で囲まれた区画をクリックして選んでください'); return; }
+
+  // 複数区画を turf.union で1つの外周ポリゴンに統合（失敗時は個別ポリゴン）
+  const resultPolys = [];
+  const selectedPolys = indices.map(i => blockMode.blocks[i].pts);
+
+  if (selectedPolys.length === 1) {
+    resultPolys.push(selectedPolys[0]);
+  } else if (window.turf && typeof window.turf.polygon === 'function') {
+    try {
+      const toFeat = pts => {
+        const ring = pts.map(p => [p.x, p.y]);
+        ring.push([pts[0].x, pts[0].y]);
+        return window.turf.polygon([ring]);
+      };
+      const feats = selectedPolys.map(toFeat);
+      let merged = null;
+      if (typeof window.turf.union === 'function') {
+        try {
+          merged = window.turf.union(window.turf.featureCollection(feats));
+        } catch (_) {
+          merged = feats[0];
+          for (let i = 1; i < feats.length; i++) merged = window.turf.union(merged, feats[i]);
+        }
+      }
+      const geom = merged?.geometry;
+      if (geom?.type === 'Polygon' && geom.coordinates?.[0]?.length >= 4) {
+        const ring = geom.coordinates[0].slice(0, -1).map(([x, y]) => ({ x: round1(x), y: round1(y) }));
+        resultPolys.push(simplifyPolylinePts(ring, 1.0));
+      } else if (geom?.type === 'MultiPolygon') {
+        geom.coordinates.forEach(poly => {
+          if (poly?.[0]?.length >= 4) {
+            const ring = poly[0].slice(0, -1).map(([x, y]) => ({ x: round1(x), y: round1(y) }));
+            resultPolys.push(simplifyPolylinePts(ring, 1.0));
+          }
+        });
+      }
+    } catch (e) {}
+    if (!resultPolys.length) selectedPolys.forEach(p => resultPolys.push(p));
+  } else {
+    selectedPolys.forEach(p => resultPolys.push(p));
+  }
+
+  recordHistory();
+  const isTown = blockMode.rank === 'town';
+  const areaName = blockMode.name.trim() || (isTown ? '〇〇町' : '1丁目');
+  const maxTerZ = Object.values(state.items).filter(x => x.type === 'terrain').reduce((m, x) => Math.max(m, x.zIndex || 0), -1);
+  const maxBndZ = Object.values(state.items).filter(x => x.type === 'boundary').reduce((m, x) => Math.max(m, x.zIndex || 0), -1);
+  const created = [];
+
+  resultPolys.forEach((pts, idx) => {
+    if (pts.length < 3) return;
+    const terItem = {
+      id: uid('ter'),
+      type: 'terrain',
+      terrainType: 'plain',
+      districtRank: blockMode.rank,
+      customFill: blockMode.fillColor,
+      customStroke: 'none',
+      customOpacity: blockMode.opacity,
+      name: idx === 0 ? areaName : '',
+      labelSize: blockMode.labelSize || (isTown ? 15 : 12),
+      labelColor: blockMode.labelColor || (isTown ? '#9f1239' : '#be185d'),
+      category: isTown ? '町名エリア' : '丁目エリア',
+      curved: false,
+      lod: isTown ? 'wide' : 'mid',
+      zIndex: maxTerZ + 1 + idx,
+      points: pts
+    };
+    created.push(terItem);
+
+    if (blockMode.autoBoundary) {
+      const closedPts = [...pts, { x: pts[0].x, y: pts[0].y }];
+      const bndItem = {
+        id: uid('bnd'),
+        type: 'boundary',
+        boundaryRank: blockMode.rank,
+        name: `${areaName}${isTown ? '（住所界）' : '（丁目界）'}`,
+        category: isTown ? '住所・町名界' : '丁目界',
+        color: isTown ? '#e11d48' : '#f472b6',
+        width: isTown ? 3.0 : 1.6,
+        dash: isTown ? '10 4 2 4' : '4 4',
+        doubleLine: false,
+        curved: false,
+        showLabel: false,
+        labelSize: 10,
+        labelPosPct: 50,
+        lod: isTown ? 'wide' : 'mid',
+        zIndex: maxBndZ + 1 + idx,
+        points: closedPts
+      };
+      created.push(bndItem);
+    }
+  });
+
+  if (!created.length) return;
+  created.forEach(c => { state.items[c.id] = c; });
+  saveItemsBatch(created);
+  blockMode.selectedIndices.clear();
+  if (!isTown && blockMode.name.trim()) {
+    blockMode.name = incrementChomeName(blockMode.name);
+  }
+  renderAll();
+  renderRoadBlocksOverlay();
+  renderRightPanel();
+  renderObjectListModal();
+  showToast(`「${areaName}」のエリア${blockMode.autoBoundary ? '＋境界線' : ''}を作成しました！続けて次の区画も選べます`, 3200);
+}
+
+// ==================== 路面電車（併用区間）道路トレース ====================
+function getPolylineCumDist(poly) {
+  const cum = [0];
+  for (let i = 1; i < poly.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(poly[i].x - poly[i - 1].x, poly[i].y - poly[i - 1].y));
+  }
+  return cum;
+}
+
+function projectPointToPolyline(pt, poly) {
+  const cum = getPolylineCumDist(poly);
+  let best = null, bestD = Infinity;
+  for (let i = 0; i < poly.length - 1; i++) {
+    const pr = projectPointToSeg(pt, poly[i], poly[i + 1]);
+    if (pr.dist < bestD) {
+      bestD = pr.dist;
+      const segLen = cum[i + 1] - cum[i];
+      best = { x: pr.x, y: pr.y, dist: pr.dist, distAlong: cum[i] + segLen * pr.t, poly, cum };
+    }
+  }
+  return best;
+}
+
+function slicePolylineByDist(poly, dStart, dEnd) {
+  const cum = getPolylineCumDist(poly);
+  const reverse = dStart > dEnd;
+  const d0 = Math.min(dStart, dEnd);
+  const d1 = Math.max(dStart, dEnd);
+  const out = [];
+
+  const pointAt = (d) => {
+    if (d <= 0) return { x: poly[0].x, y: poly[0].y };
+    const total = cum[cum.length - 1];
+    if (d >= total) return { x: poly[poly.length - 1].x, y: poly[poly.length - 1].y };
+    for (let i = 0; i < poly.length - 1; i++) {
+      if (d >= cum[i] && d <= cum[i + 1]) {
+        const len = cum[i + 1] - cum[i];
+        const t = len > 1e-6 ? (d - cum[i]) / len : 0;
+        return {
+          x: round1(poly[i].x + (poly[i + 1].x - poly[i].x) * t),
+          y: round1(poly[i].y + (poly[i + 1].y - poly[i].y) * t)
+        };
+      }
+    }
+    return { x: poly[poly.length - 1].x, y: poly[poly.length - 1].y };
+  };
+
+  out.push(pointAt(d0));
+  for (let i = 1; i < poly.length - 1; i++) {
+    if (cum[i] > d0 + 0.5 && cum[i] < d1 - 0.5) {
+      out.push({ x: round1(poly[i].x), y: round1(poly[i].y) });
+    }
+  }
+  out.push(pointAt(d1));
+  return reverse ? out.reverse() : out;
+}
+
+function findNearestRoadHit(worldPt, maxDistPx = 28) {
+  const z = Math.max(0.15, state.zoom || 1);
+  const limit = maxDistPx / z;
+  let best = null, bestD = limit;
+  Object.values(state.items).forEach(it => {
+    if (!it || it.type !== 'road' || isItemHidden(it) || !state.layers.road) return;
+    const poly = sampleRoadPolyline(it, 8);
+    if (poly.length < 2) return;
+    const pr = projectPointToPolyline(worldPt, poly);
+    if (pr && pr.dist < bestD) {
+      bestD = pr.dist;
+      best = { roadId: it.id, road: it, ...pr };
+    }
+  });
+  return best;
+}
+
+function findBestJunctionBetweenRoads(roadA, polyA, roadB, polyB, refPt) {
+  const hits = findRoadIntersections(roadA, roadB);
+  if (hits.length) {
+    let bestH = hits[0], bestD = Infinity;
+    for (const h of hits) {
+      const d = Math.hypot(h.x - refPt.x, h.y - refPt.y);
+      if (d < bestD) { bestD = d; bestH = h; }
+    }
+    const pA = projectPointToPolyline(bestH, polyA);
+    const pB = projectPointToPolyline(bestH, polyB);
+    return { distA: pA.distAlong, distB: pB.distAlong, pt: bestH };
+  }
+  // 交点がない（T字で僅かに離れている等）場合は最接近点ペアを使う
+  let bestDist = Infinity, bestPair = null;
+  for (const a of polyA) {
+    const prB = projectPointToPolyline(a, polyB);
+    if (prB && prB.dist < bestDist) {
+      bestDist = prB.dist;
+      const prA = projectPointToPolyline(a, polyA);
+      bestPair = { distA: prA.distAlong, distB: prB.distAlong, pt: { x: prB.x, y: prB.y } };
+    }
+  }
+  return bestPair;
+}
+
+function handleTramRoadClick(worldPt) {
+  const hit = findNearestRoadHit(worldPt, 30);
+  if (!hit) { showToast('道路の上をクリックしてください'); return; }
+
+  if (tramMode.wholeRoad) {
+    let pts = hit.poly.map(p => ({ x: round1(p.x), y: round1(p.y) }));
+    if (tramMode.segments.length) {
+      const prevPts = tramMode.segments[tramMode.segments.length - 1].pts;
+      const prevEnd = prevPts[prevPts.length - 1];
+      const dHead = Math.hypot(pts[0].x - prevEnd.x, pts[0].y - prevEnd.y);
+      const dTail = Math.hypot(pts[pts.length - 1].x - prevEnd.x, pts[pts.length - 1].y - prevEnd.y);
+      if (dTail < dHead) pts = pts.reverse();
+    }
+    tramMode.segments.push({ roadId: hit.roadId, pts });
+    const endPt = pts[pts.length - 1];
+    const prEnd = projectPointToPolyline(endPt, hit.poly);
+    tramMode.anchor = { roadId: hit.roadId, distAlong: prEnd.distAlong, x: endPt.x, y: endPt.y, poly: hit.poly };
+    renderTramAssistOverlay();
+    renderRightPanel();
+    return;
+  }
+
+  // 区間指定モード（1点目＝始点、2点目以降＝道路に沿って切り出し・延長）
+  if (!tramMode.anchor) {
+    tramMode.anchor = { roadId: hit.roadId, distAlong: hit.distAlong, x: round1(hit.x), y: round1(hit.y), poly: hit.poly };
+    renderTramAssistOverlay();
+    renderRightPanel();
+    showToast('始点を設定しました。同じ道路の終点、または接続する別の道路をクリックしてください');
+    return;
+  }
+
+  if (tramMode.anchor.roadId === hit.roadId) {
+    if (Math.abs(hit.distAlong - tramMode.anchor.distAlong) < 4) {
+      showToast('もう少し離れた位置をクリックしてください');
+      return;
+    }
+    const pts = slicePolylineByDist(hit.poly, tramMode.anchor.distAlong, hit.distAlong);
+    tramMode.segments.push({ roadId: hit.roadId, pts });
+    tramMode.anchor = { roadId: hit.roadId, distAlong: hit.distAlong, x: round1(hit.x), y: round1(hit.y), poly: hit.poly };
+  } else {
+    const prevRoad = state.items[tramMode.anchor.roadId];
+    const junc = prevRoad ? findBestJunctionBetweenRoads(prevRoad, tramMode.anchor.poly, hit.road, hit.poly, tramMode.anchor) : null;
+    if (junc) {
+      const seg1 = slicePolylineByDist(tramMode.anchor.poly, tramMode.anchor.distAlong, junc.distA);
+      const seg2 = slicePolylineByDist(hit.poly, junc.distB, hit.distAlong);
+      const merged = [...seg1, ...seg2.slice(1)];
+      tramMode.segments.push({ roadId: hit.roadId, pts: merged });
+      tramMode.anchor = { roadId: hit.roadId, distAlong: hit.distAlong, x: round1(hit.x), y: round1(hit.y), poly: hit.poly };
+    } else {
+      tramMode.anchor = { roadId: hit.roadId, distAlong: hit.distAlong, x: round1(hit.x), y: round1(hit.y), poly: hit.poly };
+      showToast('直前の道路と離れていたため、新しい始点に切り替えました');
+    }
+  }
+  renderTramAssistOverlay();
+  renderRightPanel();
+}
+
+function getTramMergedPoints() {
+  const all = [];
+  tramMode.segments.forEach(seg => {
+    seg.pts.forEach(p => {
+      const last = all[all.length - 1];
+      if (!last || Math.hypot(last.x - p.x, last.y - p.y) > 1.2) {
+        all.push({ x: round1(p.x), y: round1(p.y) });
+      }
+    });
+  });
+  return simplifyPolylinePts(all, 1.4);
+}
+
+function renderTramAssistOverlay() {
+  const g = getRoadAssistLayer();
+  if (!g) return;
+  g.innerHTML = '';
+  if (!tramMode.active) return;
+
+  const z = Math.max(0.15, state.zoom || 1);
+  const pts = getTramMergedPoints();
+  if (pts.length >= 2) {
+    const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+    g.appendChild(createSvg('path', {
+      d, fill: 'none', stroke: '#ffffff', 'stroke-width': 9 / z, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: 0.9, 'pointer-events': 'none'
+    }));
+    g.appendChild(createSvg('path', {
+      d, fill: 'none', stroke: '#ec4899', 'stroke-width': 5 / z, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'stroke-dasharray': `${8 / z} ${4 / z}`, 'pointer-events': 'none'
+    }));
+    g.appendChild(createSvg('circle', {
+      cx: pts[0].x, cy: pts[0].y, r: 7 / z, fill: '#10b981', stroke: '#ffffff', 'stroke-width': 2 / z, 'pointer-events': 'none'
+    }));
+  }
+  if (tramMode.anchor) {
+    g.appendChild(createSvg('circle', {
+      cx: tramMode.anchor.x, cy: tramMode.anchor.y, r: 7.5 / z,
+      fill: pts.length >= 2 ? '#f97316' : '#10b981',
+      stroke: '#ffffff', 'stroke-width': 2.2 / z, 'pointer-events': 'none'
+    }));
+  }
+}
+
+function confirmTramOnRoad() {
+  if (!requireEditUnlocked()) return;
+  const pts = getTramMergedPoints();
+  if (pts.length < 2) { showToast('道路上で2点以上を選んで併用区間を指定してください'); return; }
+
+  recordHistory();
+  const d = state.draft.rail;
+  const maxZ = Object.values(state.items).filter(x => x.type === 'rail').reduce((m, x) => Math.max(m, x.zIndex || 0), -1);
+  const item = {
+    id: uid('rai'),
+    type: 'rail',
+    name: d.name || '路面電車',
+    railStyleId: detectRailStyleIdEx(d),
+    color: d.color || '#1e293b',
+    width: d.width ?? 3.5,
+    jnr: !!d.jnr,
+    doubleLine: !!d.doubleLine,
+    tramTriple: !!d.tramTriple,
+    sleepers: !!d.sleepers,
+    dash: d.dash || '',
+    curved: false,
+    showLabel: !!d.showLabel,
+    labelSize: d.labelSize || 11,
+    labelPosPct: d.labelPosPct || 50,
+    lod: d.lod || 'wide',
+    zIndex: maxZ + 1,
+    points: pts
+  };
+  state.items[item.id] = item;
+  saveItem(item);
+  tramMode.segments = [];
+  tramMode.anchor = null;
+  renderAll();
+  renderTramAssistOverlay();
+  renderRightPanel();
+  renderObjectListModal();
+  showToast(`道路に沿った併用軌道「${item.name}」を作成しました！`, 3000);
+}
+
+function renderBlockModePanelHTML() {
+  const isTown = blockMode.rank === 'town';
+  return `
+    <div class="p-2.5 rounded-xl bg-rose-50 border-2 border-rose-300 space-y-2.5">
+      <div class="flex items-center justify-between gap-1">
+        <span class="font-bold text-rose-950 text-[12px]">🏘️ 道路で区切ってエリア作成</span>
+        <button type="button" id="bm_exitBtn" class="px-2 py-0.5 rounded bg-white border border-rose-300 text-rose-800 font-bold text-[10px] hover:bg-rose-100">終了</button>
+      </div>
+      <div class="text-[10px] text-rose-900 bg-white/80 rounded-lg p-1.5 border border-rose-200 leading-relaxed">
+        検出された区画：<b>${blockMode.blocks.length}個</b>（選択中：<b>${blockMode.selectedIndices.size}個</b>）<br>
+        ${blockMode.blocks.length ? '地図上の点線区画をタップして選択（複数タップで合体）→「確定」で作成できます。' : '道路で囲まれた閉領域がありません。下の区切り対象を追加するか道路を繋げてください。'}
+      </div>
+
+      <div class="grid grid-cols-2 gap-1">
+        <button type="button" id="bm_rankTown" class="py-1.5 rounded-lg border text-[11px] font-bold ${isTown ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-slate-700 border-slate-300'}">住所・町名（上）</button>
+        <button type="button" id="bm_rankChome" class="py-1.5 rounded-lg border text-[11px] font-bold ${!isTown ? 'bg-pink-500 text-white border-pink-500' : 'bg-white text-slate-700 border-slate-300'}">丁目（下側）</button>
+      </div>
+
+      <label class="block">
+        <span class="text-slate-600 text-[10px] font-semibold">${isTown ? '町名・住所名（例：港南台）' : '丁目名（例：港南台1丁目／確定後に自動で2丁目へ）'}</span>
+        <input id="bm_name" type="text" value="${esc(blockMode.name)}" placeholder="${isTown ? '例: 港南台' : '例: 港南台1丁目'}" class="w-full mt-0.5 px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-xs font-semibold"/>
+      </label>
+
+      <div class="space-y-1">
+        <span class="text-slate-600 text-[10px] font-semibold">薄い塗り色（ワンタップ）</span>
+        <div class="grid grid-cols-6 gap-1">
+          ${AREA_PASTEL_PALETTE.map((p, i) => `<button type="button" class="bm-col-btn h-7 rounded-lg border-2 ${normalizeHex(blockMode.fillColor) === p.fill ? 'border-slate-900 scale-105' : 'border-white shadow-xs'}" data-pi="${i}" style="background:${p.fill}" title="${p.name}"></button>`).join('')}
+        </div>
+        <div class="flex items-center gap-2 pt-0.5">
+          <input id="bm_color" type="color" value="${normalizeHex(blockMode.fillColor) || '#fbcfe8'}" class="w-7 h-7 rounded border border-slate-300 p-0.5 bg-white shrink-0"/>
+          <div class="flex-1">
+            <div class="flex justify-between text-[10px] text-slate-600"><span>色の濃さ</span><span id="bm_op_v">${blockMode.opacity}%</span></div>
+            <input id="bm_opacity" type="range" min="10" max="75" step="2" value="${blockMode.opacity}" class="w-full accent-rose-600"/>
+          </div>
+        </div>
+      </div>
+
+      <label class="flex items-center gap-1.5 p-1.5 rounded-lg bg-white border border-rose-200 cursor-pointer text-[11px] font-semibold text-slate-700">
+        <input id="bm_autoBnd" type="checkbox" ${blockMode.autoBoundary ? 'checked' : ''} class="accent-rose-600"/>
+        <span>外周に${isTown ? '住所界（上）' : '丁目界（下側）'}も自動で引く</span>
+      </label>
+
+      <div class="p-1.5 rounded-lg bg-white/80 border border-slate-200 space-y-1">
+        <div class="text-[10px] font-bold text-slate-500">区切りに使う線（道路は常時ON）</div>
+        <div class="flex flex-wrap gap-2 text-[10px] font-semibold text-slate-700">
+          <label class="flex items-center gap-1 cursor-pointer"><input id="bm_incRiver" type="checkbox" ${blockMode.includeRiver ? 'checked' : ''} class="accent-indigo-600"/><span>河川</span></label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="bm_incRail" type="checkbox" ${blockMode.includeRail ? 'checked' : ''} class="accent-indigo-600"/><span>鉄道</span></label>
+          <label class="flex items-center gap-1 cursor-pointer"><input id="bm_incBnd" type="checkbox" ${blockMode.includeBoundary ? 'checked' : ''} class="accent-indigo-600"/><span>境界線</span></label>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-1.5 pt-0.5">
+        <button type="button" id="bm_clearSelBtn" class="py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-[11px]">選択クリア</button>
+        <button type="button" id="bm_confirmBtn" class="py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] shadow">エリアを確定 (${blockMode.selectedIndices.size})</button>
+      </div>
+    </div>`;
+}
+
+function bindBlockModePanelEvents() {
+  const byId = id => document.getElementById(id);
+  byId('bm_exitBtn').onclick = () => exitRoadAssistModes(false);
+  byId('bm_rankTown').onclick = () => {
+    blockMode.rank = 'town';
+    blockMode.labelSize = 15;
+    renderRoadBlocksOverlay(); renderRightPanel();
+  };
+  byId('bm_rankChome').onclick = () => {
+    blockMode.rank = 'chome';
+    blockMode.labelSize = 12;
+    renderRoadBlocksOverlay(); renderRightPanel();
+  };
+  byId('bm_name').oninput = e => { blockMode.name = e.target.value; renderRoadBlocksOverlay(); };
+  document.querySelectorAll('.bm-col-btn').forEach(b => {
+    b.onclick = () => {
+      const p = AREA_PASTEL_PALETTE[+b.dataset.pi];
+      if (!p) return;
+      blockMode.fillColor = p.fill;
+      blockMode.labelColor = p.label;
+      renderRoadBlocksOverlay(); renderRightPanel();
+    };
+  });
+  byId('bm_color').oninput = e => { blockMode.fillColor = e.target.value; renderRoadBlocksOverlay(); };
+  byId('bm_opacity').oninput = e => {
+    blockMode.opacity = +e.target.value;
+    const v = byId('bm_op_v'); if (v) v.textContent = `${blockMode.opacity}%`;
+    renderRoadBlocksOverlay();
+  };
+  byId('bm_autoBnd').onchange = e => { blockMode.autoBoundary = e.target.checked; };
+  const recompute = () => { computeRoadBlocks(); renderRoadBlocksOverlay(); renderRightPanel(); };
+  byId('bm_incRiver').onchange = e => { blockMode.includeRiver = e.target.checked; recompute(); };
+  byId('bm_incRail').onchange = e => { blockMode.includeRail = e.target.checked; recompute(); };
+  byId('bm_incBnd').onchange = e => { blockMode.includeBoundary = e.target.checked; recompute(); };
+  byId('bm_clearSelBtn').onclick = () => { blockMode.selectedIndices.clear(); renderRoadBlocksOverlay(); renderRightPanel(); };
+  byId('bm_confirmBtn').onclick = confirmRoadBlockArea;
+}
+
+function renderTramModePanelHTML() {
+  const pts = getTramMergedPoints();
+  const isTramStyle = !!state.draft.rail?.tramTriple;
+  return `
+    <div class="p-2.5 rounded-xl bg-fuchsia-50 border-2 border-fuchsia-300 space-y-2">
+      <div class="flex items-center justify-between gap-1">
+        <span class="font-bold text-fuchsia-950 text-[12px]">🚋 道路に沿って併用軌道を引く</span>
+        <button type="button" id="tm_exitBtn" class="px-2 py-0.5 rounded bg-white border border-fuchsia-300 text-fuchsia-800 font-bold text-[10px] hover:bg-fuchsia-100">終了</button>
+      </div>
+      <div class="text-[10px] text-fuchsia-900 bg-white/80 rounded-lg p-1.5 border border-fuchsia-200 leading-relaxed">
+        ${tramMode.wholeRoad
+          ? '道路をクリックすると<b>1本まるごと</b>併用軌道に追加されます。'
+          : (!tramMode.anchor
+            ? '① 道路上の<b>始点</b>をクリックしてください。'
+            : '② 同じ道路の<b>終点</b>、または交差する<b>別の道路</b>をクリックすると自動で繋がります。')}
+      </div>
+      <label class="flex items-center gap-1.5 p-1.5 rounded-lg bg-white border border-fuchsia-200 cursor-pointer text-[11px] font-semibold text-slate-700">
+        <input id="tm_wholeRoad" type="checkbox" ${tramMode.wholeRoad ? 'checked' : ''} class="accent-fuchsia-600"/>
+        <span>クリックした道路を1本まるごと選ぶ</span>
+      </label>
+      ${!isTramStyle ? `<button type="button" id="tm_setTramStyleBtn" class="w-full py-1 rounded-lg bg-white border border-fuchsia-300 hover:bg-fuchsia-100 text-fuchsia-900 font-bold text-[10px]">✨ 路面電車（3本線）スタイルに切り替える</button>` : ''}
+      <div class="grid grid-cols-3 gap-1">
+        <button type="button" id="tm_undoBtn" class="py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-[10px]">1つ戻す</button>
+        <button type="button" id="tm_clearBtn" class="py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-[10px]">クリア</button>
+        <button type="button" id="tm_confirmBtn" class="py-1.5 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-bold text-[10px] shadow">確定 (${tramMode.segments.length})</button>
+      </div>
+      <div class="text-[9px] text-slate-500">※確定すると下の「路線名・色・太さ・スタイル」設定で線路が作成されます（点数: ${pts.length}）。</div>
+    </div>`;
+}
+
+function bindTramModePanelEvents() {
+  const byId = id => document.getElementById(id);
+  byId('tm_exitBtn').onclick = () => exitRoadAssistModes(false);
+  byId('tm_wholeRoad').onchange = e => { tramMode.wholeRoad = e.target.checked; renderRightPanel(); };
+  if (byId('tm_setTramStyleBtn')) {
+    byId('tm_setTramStyleBtn').onclick = () => {
+      Object.assign(state.draft.rail, { railStyleId: 'tram_triple', jnr: false, doubleLine: false, tramTriple: true, sleepers: false, dash: '', width: 3.2 });
+      renderRightPanel();
+      showToast('路面電車（3本線）スタイルに切り替えました');
+    };
+  }
+  byId('tm_undoBtn').onclick = () => {
+    if (tramMode.segments.length) {
+      tramMode.segments.pop();
+      if (tramMode.segments.length) {
+        const lastSeg = tramMode.segments[tramMode.segments.length - 1];
+        const r = state.items[lastSeg.roadId];
+        const poly = r ? sampleRoadPolyline(r, 8) : lastSeg.pts;
+        const endPt = lastSeg.pts[lastSeg.pts.length - 1];
+        const pr = projectPointToPolyline(endPt, poly);
+        tramMode.anchor = { roadId: lastSeg.roadId, distAlong: pr ? pr.distAlong : 0, x: endPt.x, y: endPt.y, poly };
+      } else {
+        tramMode.anchor = null;
+      }
+    } else {
+      tramMode.anchor = null;
+    }
+    renderTramAssistOverlay(); renderRightPanel();
+  };
+  byId('tm_clearBtn').onclick = () => {
+    tramMode.segments = []; tramMode.anchor = null;
+    renderTramAssistOverlay(); renderRightPanel();
+  };
+  byId('tm_confirmBtn').onclick = confirmTramOnRoad;
 }
 
 // ==================== 右（スマホ下）プロパティパネル ====================
@@ -1803,6 +2642,7 @@ export function renderRightPanel() {
       <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-slate-600">
         <div class="font-bold text-slate-800">ショートカット・操作ガイド</div>
         <ul class="list-disc pl-4 space-y-1 text-[11px]">
+          <li><b>複数選択・グループ化</b>：Ctrl+クリックで複数選択 → Ctrl+G（解除: Ctrl+Shift+G）</li>
           <li><b>コピー・切り取り・貼付</b>：Ctrl+C / Ctrl+X / Ctrl+V（別エリアへの貼付も可）</li>
           <li><b>元に戻す・やり直す</b>：Ctrl+Z / Ctrl+Y（上部の ↩ / ↪ ボタン）</li>
           <li><b>検索・保存・新規</b>：Ctrl+F（地図内検索）、Ctrl+S（JSON保存）、Alt+N（新規地図）</li>
@@ -1821,6 +2661,10 @@ function renderDraftEditorHTML(tool) {
   const d = state.draft[tool];
   if (tool === 'rail') return `
     <div class="font-bold text-slate-800">鉄道・路面電車・バス路線</div>
+    ${tramMode.active ? renderTramModePanelHTML() : `
+      <button type="button" id="d_startTramModeBtn" class="w-full py-2 px-2.5 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-bold text-[11px] shadow-xs flex items-center justify-center gap-1.5">
+        <span>🚋</span><span>道路に沿って併用軌道を引く（路面電車）</span>
+      </button>`}
     <button type="button" id="d_toggleCrossingsBtn" class="w-full py-1.5 px-2.5 rounded-xl border text-[11px] font-bold transition ${state.showAllRoadCrossings ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'}">
       🌉 立体交差・橋ピン表示: ${state.showAllRoadCrossings ? 'ON（交差点をタップして設定）' : 'OFF（タップで全交差点表示）'}
     </button>
@@ -1919,12 +2763,28 @@ function renderDraftEditorHTML(tool) {
     <label class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線（ベジェ）</span></label>`;
 
   if (tool === 'boundary') return `
-    <div class="font-bold text-slate-800">境界線・等高線・自由線</div>
+    <div class="font-bold text-slate-800">境界線・住所界・丁目界</div>
+    ${blockMode.active ? renderBlockModePanelHTML() : `
+      <button type="button" id="d_startBlockModeBtn" class="w-full py-2 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] shadow-xs flex items-center justify-center gap-1.5">
+        <span>🏘️</span><span>道路で区切って町名・丁目エリアを作成</span>
+      </button>`}
+    <div class="grid grid-cols-2 gap-1">
+      <button class="bnd-preset py-1.5 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 text-[10px] font-bold" data-p="town">住所・町名界（上・優先）</button>
+      <button class="bnd-preset py-1.5 rounded-lg border border-pink-200 bg-pink-50 hover:bg-pink-100 text-pink-800 text-[10px] font-bold" data-p="chome">丁目界（下側・細）</button>
+    </div>
     <div class="grid grid-cols-3 gap-1">
       <button class="bnd-preset py-1 rounded border bg-slate-50 text-[10px] font-semibold" data-p="admin">行政界</button>
       <button class="bnd-preset py-1 rounded border bg-amber-50 text-amber-900 text-[10px] font-semibold" data-p="contour_m">等高線(主)</button>
       <button class="bnd-preset py-1 rounded border bg-amber-100 text-amber-950 text-[10px] font-semibold" data-p="contour_i">計曲線+標高</button>
     </div>
+    <label class="block">
+      <span class="text-slate-500 text-[11px]">重なり順（住所界が常に丁目界の上）</span>
+      <select id="d_bndRank" class="w-full mt-0.5 px-2 py-1 border border-rose-300 rounded-lg bg-white text-[11px] font-semibold">
+        <option value="town" ${d.boundaryRank==='town'?'selected':''}>住所・町名界（優先・上側）</option>
+        <option value="chome" ${d.boundaryRank==='chome'?'selected':''}>丁目界（下側に入る）</option>
+        <option value="normal" ${(!d.boundaryRank || d.boundaryRank==='normal')?'selected':''}>通常（行政界・等高線など）</option>
+      </select>
+    </label>
     <label class="block"><span class="text-slate-500">名称・標高数値</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '線の色', d.color)}
     ${renderMetricRange('d_width', '太さ', d.width, 0.1, 12, 0.1, 12, true)}
@@ -1936,6 +2796,10 @@ function renderDraftEditorHTML(tool) {
 
   if (tool === 'terrain') return `
     <div class="font-bold text-slate-800">地形ポリゴン・町名エリア</div>
+    ${blockMode.active ? renderBlockModePanelHTML() : `
+      <button type="button" id="d_startBlockModeBtn" class="w-full py-2 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] shadow-xs flex items-center justify-center gap-1.5">
+        <span>🏘️</span><span>道路で区切って町名・丁目エリアを作成</span>
+      </button>`}
     <div class="space-y-1">${Object.entries(TERRAIN_TYPES).map(([k, v]) => `<button class="ter-type w-full flex items-center gap-2 p-1.5 rounded-lg border ${d.terrainType===k?'border-indigo-600 bg-indigo-50 font-bold':'border-slate-200 bg-white'}" data-t="${k}"><span class="w-4 h-4 rounded border" style="background:${v.color};border-color:${v.stroke}"></span><span>${v.name}</span></button>`).join('')}</div>
     <label class="block"><span class="text-slate-500">エリア名・町名（任意）</span><input id="d_name" value="${esc(d.name||'')}" placeholder="例: 中央一丁目" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderLodSelect('d_lod', d.lod)}
@@ -1966,6 +2830,18 @@ function bindDraftEditorEvents(tool) {
   };
   bindLineLabelSection('d', d, p => Object.assign(d, p));
   if (tool === 'rail') {
+    if (tramMode.active) bindTramModePanelEvents();
+    if (byId('d_startTramModeBtn')) {
+      byId('d_startTramModeBtn').onclick = () => {
+        if (!requireEditUnlocked()) return;
+        exitRoadAssistModes(true);
+        if (state.drawingPoints.length) hooks.cancelDrawing?.();
+        tramMode.active = true;
+        renderTramAssistOverlay();
+        renderRightPanel();
+        showToast('道路の上をクリックして路面電車の併用区間を指定してください', 3200);
+      };
+    }
     byId('d_railStyle').onchange = e => { Object.assign(d, getRailStylePatchEx(e.target.value, true)); renderRightPanel(); };
     byId('d_name').oninput = e => d.name = e.target.value;
     bindColorControl('d_color', c => d.color = c);
@@ -2041,8 +2917,28 @@ function bindDraftEditorEvents(tool) {
     byId('d_dash').onchange = e => d.dash = e.target.value;
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   } else if (tool === 'boundary') {
+    if (blockMode.active) bindBlockModePanelEvents();
+    if (byId('d_startBlockModeBtn')) {
+      byId('d_startBlockModeBtn').onclick = () => {
+        if (!requireEditUnlocked()) return;
+        exitRoadAssistModes(true);
+        if (state.drawingPoints.length) hooks.cancelDrawing?.();
+        blockMode.active = true;
+        computeRoadBlocks();
+        renderRoadBlocksOverlay();
+        renderRightPanel();
+        showToast(blockMode.blocks.length ? `${blockMode.blocks.length}個の区画を検出しました。タップして選んでください` : '道路で囲まれた区画が見つかりませんでした', 3200);
+      };
+    }
+    if (byId('d_bndRank')) byId('d_bndRank').onchange = e => d.boundaryRank = e.target.value;
     document.querySelectorAll('.bnd-preset').forEach(b => b.onclick = () => {
-      const m = { admin:{name:'境界線',color:'#94a3b8',width:2.5,dash:'8 4 2 4',doubleLine:false,curved:true,showLabel:false,lod:'mid'}, contour_m:{name:'等高線',color:'#b08354',width:1,dash:'',doubleLine:false,curved:true,showLabel:false,lod:'detail'}, contour_i:{name:'100',color:'#8c5e35',width:2,dash:'',doubleLine:false,curved:true,showLabel:true,labelSize:9.5,labelPosPct:50,lod:'mid'} };
+      const m = {
+        town:{name:'住所界',boundaryRank:'town',color:'#e11d48',width:3.0,dash:'10 4 2 4',doubleLine:false,curved:false,showLabel:false,lod:'wide'},
+        chome:{name:'丁目界',boundaryRank:'chome',color:'#f472b6',width:1.6,dash:'4 4',doubleLine:false,curved:false,showLabel:false,lod:'mid'},
+        admin:{name:'境界線',boundaryRank:'normal',color:'#94a3b8',width:2.5,dash:'8 4 2 4',doubleLine:false,curved:true,showLabel:false,lod:'mid'},
+        contour_m:{name:'等高線',boundaryRank:'normal',color:'#b08354',width:1,dash:'',doubleLine:false,curved:true,showLabel:false,lod:'detail'},
+        contour_i:{name:'100',boundaryRank:'normal',color:'#8c5e35',width:2,dash:'',doubleLine:false,curved:true,showLabel:true,labelSize:9.5,labelPosPct:50,lod:'mid'}
+      };
       Object.assign(d, m[b.dataset.p]); renderRightPanel();
     });
     byId('d_name').oninput = e => d.name = e.target.value;
@@ -2052,6 +2948,19 @@ function bindDraftEditorEvents(tool) {
     byId('d_double').onchange = e => d.doubleLine = e.target.checked;
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   } else if (tool === 'terrain') {
+    if (blockMode.active) bindBlockModePanelEvents();
+    if (byId('d_startBlockModeBtn')) {
+      byId('d_startBlockModeBtn').onclick = () => {
+        if (!requireEditUnlocked()) return;
+        exitRoadAssistModes(true);
+        if (state.drawingPoints.length) hooks.cancelDrawing?.();
+        blockMode.active = true;
+        computeRoadBlocks();
+        renderRoadBlocksOverlay();
+        renderRightPanel();
+        showToast(blockMode.blocks.length ? `${blockMode.blocks.length}個の区画を検出しました。タップして選んでください` : '道路で囲まれた区画が見つかりませんでした', 3200);
+      };
+    }
     document.querySelectorAll('.ter-type').forEach(b => b.onclick = () => { d.terrainType = b.dataset.t; renderRightPanel(); });
     byId('d_name').oninput = e => d.name = e.target.value;
     byId('d_curved').onchange = e => d.curved = e.target.checked;
@@ -2249,6 +3158,14 @@ function renderSelectedEditorHTML(it) {
     ${renderRangeNumber('s_imgSaturate', '彩度', it.saturate ?? 100, 0, 200, 1, '%', 300)}
     ${renderLodSelect('s_lod', it.lod || 'wide')}`;
   else if (it.type === 'boundary') body = `
+    <label class="block">
+      <span class="text-slate-500 text-[11px]">重なり順（住所界が常に丁目界の上）</span>
+      <select id="s_bndRank" class="w-full mt-0.5 px-2 py-1 border border-rose-300 rounded-lg bg-white text-[11px] font-semibold">
+        <option value="town" ${it.boundaryRank==='town'?'selected':''}>住所・町名界（優先・上側）</option>
+        <option value="chome" ${it.boundaryRank==='chome'?'selected':''}>丁目界（下側に入る）</option>
+        <option value="normal" ${(!it.boundaryRank || it.boundaryRank==='normal')?'selected':''}>通常（行政界・等高線など）</option>
+      </select>
+    </label>
     <label class="block"><span class="text-slate-500">名称・標高数値</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '線の色', it.color||'#94a3b8')}
     ${renderMetricRange('s_width', '太さ', it.width ?? 2.5, 0.1, 12, 0.1, 12, true)}
@@ -2258,6 +3175,18 @@ function renderSelectedEditorHTML(it) {
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_double" type="checkbox" ${it.doubleLine?'checked':''} class="accent-indigo-600"/><span>二重線</span></label>
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線</span></label>`;
   else if (it.type === 'terrain') body = `
+    ${(it.customFill || it.districtRank) ? `
+      <div class="p-2 rounded-xl bg-rose-50/70 border border-rose-200 space-y-2">
+        <div class="text-[11px] font-bold text-rose-900">🏘️ 町名・丁目エリア設定</div>
+        <select id="s_distRank" class="w-full px-2 py-1 border border-rose-300 rounded-lg bg-white text-[11px] font-semibold">
+          <option value="town" ${it.districtRank==='town'?'selected':''}>町名エリア（住所）</option>
+          <option value="chome" ${it.districtRank==='chome'?'selected':''}>丁目エリア</option>
+          <option value="" ${!it.districtRank?'selected':''}>通常地形</option>
+        </select>
+        ${renderColorControl('s_customFill', '薄い塗り色', it.customFill || '#fbcfe8')}
+        ${renderRangeNumber('s_customOpacity', '色の濃さ（不透明度）', it.customOpacity ?? 32, 5, 90, 2, '%', 100)}
+        ${renderMetricRange('s_terLabelSize', '文字サイズ', it.labelSize || (it.districtRank==='town'?15:12), 8, 48, 1, 120)}
+      </div>` : ''}
     <div class="space-y-1">${Object.entries(TERRAIN_TYPES).map(([k, v]) => `<button class="s-ter-type w-full flex items-center gap-2 p-1.5 rounded-lg border ${it.terrainType===k?'border-indigo-600 bg-indigo-50 font-bold':'border-slate-200 bg-white'}" data-t="${k}"><span class="w-4 h-4 rounded border" style="background:${v.color};border-color:${v.stroke}"></span><span>${v.name}</span></button>`).join('')}</div>
     <label class="block"><span class="text-slate-500">エリア名・町名</span><input id="s_name" value="${esc(it.name||'')}" placeholder="例: 中央一丁目" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderLodSelect('s_lod', it.lod||'wide')}
@@ -2598,6 +3527,7 @@ function bindSelectedEditorEvents(it) {
     bindRangeNumber('s_imgOpacity', 5, 100, 1, v => patch({ opacity: v }), 100);
     bindRangeNumber('s_imgSaturate', 0, 200, 1, v => patch({ saturate: v }), 300);
   } else if (it.type === 'boundary') {
+    if (byId('s_bndRank')) byId('s_bndRank').onchange = e => { patch({ boundaryRank: e.target.value }); renderAll(); };
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
     bindMetricRange('s_width', 0.1, 12, 0.1, v => patch({ width: v }), 12);
@@ -2605,7 +3535,11 @@ function bindSelectedEditorEvents(it) {
     byId('s_double').onchange = e => patch({ doubleLine: e.target.checked });
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
   } else if (it.type === 'terrain') {
-    document.querySelectorAll('.s-ter-type').forEach(b => b.onclick = () => { patch({ terrainType: b.dataset.t }); renderRightPanel(); });
+    if (byId('s_distRank')) byId('s_distRank').onchange = e => { patch({ districtRank: e.target.value || '' }); renderAll(); };
+    if (byId('s_customFill')) bindColorControl('s_customFill', c => patch({ customFill: c }));
+    if (byId('s_customOpacity')) bindRangeNumber('s_customOpacity', 5, 90, 2, v => patch({ customOpacity: v }), 100);
+    if (byId('s_terLabelSize')) bindMetricRange('s_terLabelSize', 8, 48, 1, v => patch({ labelSize: v }), 120);
+    document.querySelectorAll('.s-ter-type').forEach(b => b.onclick = () => { patch({ terrainType: b.dataset.t, customFill: '', districtRank: '' }); renderRightPanel(); });
     byId('s_name').oninput = e => patch({ name: e.target.value });
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
     byId('s_merge_btn').onclick = () => mergeOverlappingTerrains(state.items[it.id]);
@@ -3264,9 +4198,40 @@ export function initUIEvents() {
       return foundId;
     };
 
+    // 道路区画選択モード・路面電車トレースモードのクリック処理
+    dom.svgEl.addEventListener('pointerdown', e => {
+      if (!blockMode.active && !tramMode.active) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      // Spaceパン中ならスルー
+      if (dom.containerEl?.classList.contains('cursor-pan')) return;
+
+      if (blockMode.active) {
+        const blkEl = e.target?.closest?.('.road-block-poly');
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (blkEl) {
+          const idx = +blkEl.getAttribute('data-block-idx');
+          if (blockMode.selectedIndices.has(idx)) blockMode.selectedIndices.delete(idx);
+          else blockMode.selectedIndices.add(idx);
+          renderRoadBlocksOverlay();
+          renderRightPanel();
+        }
+        return;
+      }
+
+      if (tramMode.active) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const w = clientToWorld(e.clientX, e.clientY);
+        handleTramRoadClick(w);
+        return;
+      }
+    }, true);
+
     dom.svgEl.addEventListener('pointerdown', e => {
       clearLongPress();
       lpHandled = false;
+      if (blockMode.active || tramMode.active) return;
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       if (['select', 'pan', 'image'].includes(state.tool) || state.eyedropperCallback) return;
 
@@ -3557,6 +4522,7 @@ export function initUIEvents() {
   syncCanvasPointerMode();
   document.querySelectorAll('.tool-btn').forEach(b => b.onclick = () => {
     if (b.dataset.tool !== 'pan' && !requireEditUnlocked()) return;
+    exitRoadAssistModes(true);
     returnToolAfterLongPress = null;
     hooks.setTool(b.dataset.tool);
     syncCanvasPointerMode();
@@ -3924,9 +4890,29 @@ export function initUIEvents() {
     };
 
     window.addEventListener('keydown', e => {
-      if (e.code === 'Space' && !isEditableInputFocused()) {
+      if (isEditableInputFocused()) return;
+      if (e.code === 'Space') {
         spacePanActive = true;
         dom.containerEl?.classList.add('cursor-pan');
+        return;
+      }
+      // パワポ風：Ctrl+G（MacはCmd+G）でグループ化、Ctrl+Shift+Gでグループ解除
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'g' || e.key === 'G' || e.code === 'KeyG')) {
+        e.preventDefault();
+        if (!requireEditUnlocked()) return;
+        if (e.shiftKey) {
+          if (state.selectedIds.some(id => !!state.items[id]?.groupId)) {
+            ungroupSelectedItems();
+          } else {
+            showToast('グループ化されているオブジェクトが選択されていません');
+          }
+        } else {
+          if (state.selectedIds.length >= 2) {
+            groupSelectedItems();
+          } else {
+            showToast('Ctrl+クリックで2個以上選んでから Ctrl+G でグループ化できます');
+          }
+        }
       }
     });
     window.addEventListener('keyup', e => {
@@ -4007,6 +4993,47 @@ export function initUIEvents() {
         || hitEl?.getAttribute('data-id')
         || hitEl?.getAttribute('data-item-id');
 
+      // パワポ風：Ctrl+クリック（またはShift+クリック）でボタン切替なしに複数選択を追加・解除
+      if ((e.ctrlKey || e.metaKey || e.shiftKey) && hitId && state.items[hitId]) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        selectWithGroupAwareness(hitId, true);
+        updateSelectionBars();
+        renderAll();
+        renderRightPanel();
+        renderObjectListModal();
+        suppressNextPcClick = true;
+        setTimeout(() => { suppressNextPcClick = false; }, 120);
+        return;
+      }
+
+      // A0) 複数選択中（グループ含む）のどれかをドラッグ → 「まとめて移動」をONにしなくてもそのまま移動
+      if (state.selectedIds.length >= 2 && hitId && isItemSelected(hitId) && !state.multiMoveUnlocked) {
+        if (!canEditCurrentRoom()) return;
+        const targets = state.selectedIds.map(id => state.items[id]).filter(Boolean);
+        if (targets.length >= 2) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          pcDrag = {
+            kind: 'move-multi',
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            origMap: targets.map(it => ({
+              id: it.id,
+              points: Array.isArray(it.points) ? JSON.parse(JSON.stringify(it.points)) : null,
+              rings: Array.isArray(it.rings) ? JSON.parse(JSON.stringify(it.rings)) : null,
+              x: it.x,
+              y: it.y
+            })),
+            moved: false,
+            historyRecorded: false
+          };
+          try { dom.svgEl.setPointerCapture(e.pointerId); } catch (_) {}
+          return;
+        }
+      }
+
       // A) 選択中の1オブジェクト本体（頂点以外）をドラッグ → ボタン切替なしでそのまま全体移動
       if (state.selectedIds.length === 1 && hitId && hitId === state.selectedId) {
         const sel = state.items[state.selectedId];
@@ -4085,15 +5112,42 @@ export function initUIEvents() {
         return;
       }
 
+      const z = Math.max(0.05, state.zoom || 1);
+      const dwx = dxScreen / z;
+      const dwy = dyScreen / z;
+
+      if (pcDrag.kind === 'move-multi') {
+        if (!pcDrag.historyRecorded) {
+          recordHistory();
+          pcDrag.historyRecorded = true;
+        }
+        const movedItems = [];
+        pcDrag.origMap.forEach(o => {
+          const item = state.items[o.id];
+          if (!item) return;
+          if (o.points && o.points.length >= 2) {
+            item.points = o.points.map(p => ({ ...p, x: round1(p.x + dwx), y: round1(p.y + dwy) }));
+            if (o.rings && o.rings.length >= 2) {
+              item.rings = o.rings.map(r => toArraySafe(r).map(p => ({ ...p, x: round1(p.x + dwx), y: round1(p.y + dwy) })));
+            } else if (item.type === 'terrain') {
+              delete item.rings;
+            }
+          } else if (typeof o.x === 'number' && typeof o.y === 'number') {
+            item.x = round1(o.x + dwx);
+            item.y = round1(o.y + dwy);
+          }
+          movedItems.push(item);
+        });
+        if (movedItems.length) scheduleDragRender(movedItems);
+        return;
+      }
+
       const it = state.items[pcDrag.itemId];
       if (!it) return;
       if (!pcDrag.historyRecorded) {
         recordHistory();
         pcDrag.historyRecorded = true;
       }
-      const z = Math.max(0.05, state.zoom || 1);
-      const dwx = dxScreen / z;
-      const dwy = dyScreen / z;
 
       if (pcDrag.kind === 'move-vertex') {
         // すでにapp.js側で頂点またはハンドルをドラッグ中なら重複させず譲る
@@ -4135,7 +5189,15 @@ export function initUIEvents() {
       if (drag.moved) {
         suppressNextPcClick = true;
         setTimeout(() => { suppressNextPcClick = false; }, 120);
-        if (drag.kind === 'move-vertex' || drag.kind === 'move-line' || drag.kind === 'move-point') {
+        if (drag.kind === 'move-multi') {
+          const movedItems = drag.origMap.map(o => state.items[o.id]).filter(Boolean);
+          if (movedItems.length) {
+            saveItemsBatch(movedItems);
+            updateSelectionBars();
+            renderAll();
+            renderRightPanel();
+          }
+        } else if (drag.kind === 'move-vertex' || drag.kind === 'move-line' || drag.kind === 'move-point') {
           const it = state.items[drag.itemId];
           if (it) {
             saveItem(it);
