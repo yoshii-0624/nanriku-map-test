@@ -1611,10 +1611,36 @@ const blockMode = {
 
 const tramMode = {
   active: false,
+  target: 'rail', // 'rail'（路面電車） | 'boundary'（住所界・丁目界）
   wholeRoad: false,
   segments: [], // [{ roadId, pts }]
   anchor: null  // { roadId, dist, x, y, poly }
 };
+
+function isBoundaryAboveRoad() {
+  const bIdx = state.layerOrder.indexOf('boundary');
+  const rIdx = state.layerOrder.indexOf('road');
+  return bIdx >= 0 && rIdx >= 0 && bIdx > rIdx;
+}
+
+function setBoundaryAboveRoad(above = true, silent = false) {
+  const bIdx = state.layerOrder.indexOf('boundary');
+  const rIdx = state.layerOrder.indexOf('road');
+  if (bIdx < 0 || rIdx < 0) return;
+  if (above && bIdx < rIdx) {
+    state.layerOrder.splice(bIdx, 1);
+    const newRIdx = state.layerOrder.indexOf('road');
+    state.layerOrder.splice(newRIdx + 1, 0, 'boundary');
+    applyLayerOrder(); renderLayerOrderUI(); saveMeta();
+    if (!silent) showToast('境界線を道路より手前（上）に移動しました（タッチで選択しやすくなります）');
+  } else if (!above && bIdx > rIdx) {
+    state.layerOrder.splice(bIdx, 1);
+    const newRIdx = state.layerOrder.indexOf('road');
+    state.layerOrder.splice(newRIdx, 0, 'boundary');
+    applyLayerOrder(); renderLayerOrderUI(); saveMeta();
+    if (!silent) showToast('境界線を道路より奥（下）に戻しました');
+  }
+}
 
 function getRoadAssistLayer() {
   if (!dom.viewportEl) return null;
@@ -2010,6 +2036,7 @@ function confirmRoadBlockArea() {
   if (!created.length) return;
   created.forEach(c => { state.items[c.id] = c; });
   saveItemsBatch(created);
+  if (blockMode.autoBoundary && !isBoundaryAboveRoad()) setBoundaryAboveRoad(true, true);
   blockMode.selectedIndices.clear();
   if (!isTown && blockMode.name.trim()) {
     blockMode.name = incrementChomeName(blockMode.name);
@@ -2222,40 +2249,78 @@ function renderTramAssistOverlay() {
 function confirmTramOnRoad() {
   if (!requireEditUnlocked()) return;
   const pts = getTramMergedPoints();
-  if (pts.length < 2) { showToast('道路上で2点以上を選んで併用区間を指定してください'); return; }
+  const isBnd = tramMode.target === 'boundary';
+  if (pts.length < 2) {
+    showToast(isBnd ? '道路上で2点以上を選んで境界線区間を指定してください' : '道路上で2点以上を選んで併用区間を指定してください');
+    return;
+  }
 
   recordHistory();
-  const d = state.draft.rail;
-  const maxZ = Object.values(state.items).filter(x => x.type === 'rail').reduce((m, x) => Math.max(m, x.zIndex || 0), -1);
-  const item = {
-    id: uid('rai'),
-    type: 'rail',
-    name: d.name || '路面電車',
-    railStyleId: detectRailStyleIdEx(d),
-    color: d.color || '#1e293b',
-    width: d.width ?? 3.5,
-    jnr: !!d.jnr,
-    doubleLine: !!d.doubleLine,
-    tramTriple: !!d.tramTriple,
-    sleepers: !!d.sleepers,
-    dash: d.dash || '',
-    curved: false,
-    showLabel: !!d.showLabel,
-    labelSize: d.labelSize || 11,
-    labelPosPct: d.labelPosPct || 50,
-    lod: d.lod || 'wide',
-    zIndex: maxZ + 1,
-    points: pts
-  };
-  state.items[item.id] = item;
-  saveItem(item);
-  tramMode.segments = [];
-  tramMode.anchor = null;
-  renderAll();
-  renderTramAssistOverlay();
-  renderRightPanel();
-  renderObjectListModal();
-  showToast(`道路に沿った併用軌道「${item.name}」を作成しました！`, 3000);
+  if (isBnd) {
+    const d = state.draft.boundary;
+    const rank = d.boundaryRank || 'town';
+    const maxZ = Object.values(state.items).filter(x => x.type === 'boundary').reduce((m, x) => Math.max(m, x.zIndex || 0), -1);
+    const item = {
+      id: uid('bnd'),
+      type: 'boundary',
+      boundaryRank: rank,
+      name: d.name || (rank === 'chome' ? '丁目界' : '住所界'),
+      category: rank === 'town' ? '住所・町名界' : (rank === 'chome' ? '丁目界' : ''),
+      color: d.color || (rank === 'chome' ? '#f472b6' : '#e11d48'),
+      width: d.width ?? (rank === 'chome' ? 1.6 : 3.0),
+      dash: d.dash !== undefined ? d.dash : (rank === 'chome' ? '4 4' : '10 4 2 4'),
+      doubleLine: !!d.doubleLine,
+      curved: false,
+      showLabel: !!d.showLabel,
+      labelSize: d.labelSize || 11,
+      labelPosPct: d.labelPosPct || 50,
+      lod: d.lod || (rank === 'chome' ? 'mid' : 'wide'),
+      zIndex: maxZ + 1,
+      points: pts
+    };
+    state.items[item.id] = item;
+    saveItem(item);
+    if (!isBoundaryAboveRoad()) setBoundaryAboveRoad(true, true);
+    tramMode.segments = [];
+    tramMode.anchor = null;
+    renderAll();
+    renderTramAssistOverlay();
+    renderRightPanel();
+    renderObjectListModal();
+    showToast(`道路に沿った境界線「${item.name}」を作成しました！（道路より手前に表示中）`, 3200);
+  } else {
+    const d = state.draft.rail;
+    const maxZ = Object.values(state.items).filter(x => x.type === 'rail').reduce((m, x) => Math.max(m, x.zIndex || 0), -1);
+    const item = {
+      id: uid('rai'),
+      type: 'rail',
+      name: d.name || '路面電車',
+      railStyleId: detectRailStyleIdEx(d),
+      color: d.color || '#1e293b',
+      width: d.width ?? 3.5,
+      jnr: !!d.jnr,
+      doubleLine: !!d.doubleLine,
+      tramTriple: !!d.tramTriple,
+      sleepers: !!d.sleepers,
+      dash: d.dash || '',
+      curved: false,
+      showLabel: !!d.showLabel,
+      labelSize: d.labelSize || 11,
+      labelPosPct: d.labelPosPct || 50,
+      lod: d.lod || 'wide',
+      zIndex: maxZ + 1,
+      points: pts
+    };
+    state.items[item.id] = item;
+    saveItem(item);
+    tramMode.segments = [];
+    tramMode.anchor = null;
+    renderAll();
+    renderTramAssistOverlay();
+    renderRightPanel();
+    renderObjectListModal();
+    showToast(`道路に沿った併用軌道「${item.name}」を作成しました！`, 3000);
+  }
 }
 
 function renderBlockModePanelHTML() {
@@ -2356,31 +2421,36 @@ function bindBlockModePanelEvents() {
 
 function renderTramModePanelHTML() {
   const pts = getTramMergedPoints();
+  const isBnd = tramMode.target === 'boundary';
   const isTramStyle = !!state.draft.rail?.tramTriple;
+  const themeBg = isBnd ? 'bg-rose-50 border-rose-300' : 'bg-fuchsia-50 border-fuchsia-300';
+  const themeTxt = isBnd ? 'text-rose-950' : 'text-fuchsia-950';
+  const themeSub = isBnd ? 'text-rose-900 border-rose-200' : 'text-fuchsia-900 border-fuchsia-200';
+  const themeBtn = isBnd ? 'bg-rose-600 hover:bg-rose-500' : 'bg-fuchsia-600 hover:bg-fuchsia-500';
   return `
-    <div class="p-2.5 rounded-xl bg-fuchsia-50 border-2 border-fuchsia-300 space-y-2">
+    <div class="p-2.5 rounded-xl ${themeBg} border-2 space-y-2">
       <div class="flex items-center justify-between gap-1">
-        <span class="font-bold text-fuchsia-950 text-[12px]">🚋 道路に沿って併用軌道を引く</span>
-        <button type="button" id="tm_exitBtn" class="px-2 py-0.5 rounded bg-white border border-fuchsia-300 text-fuchsia-800 font-bold text-[10px] hover:bg-fuchsia-100">終了</button>
+        <span class="font-bold ${themeTxt} text-[12px]">${isBnd ? '📏 道路に沿って境界線を引く' : '🚋 道路に沿って併用軌道を引く'}</span>
+        <button type="button" id="tm_exitBtn" class="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 font-bold text-[10px] hover:bg-slate-100">終了 (Del)</button>
       </div>
-      <div class="text-[10px] text-fuchsia-900 bg-white/80 rounded-lg p-1.5 border border-fuchsia-200 leading-relaxed">
+      <div class="text-[10px] ${themeSub} bg-white/80 rounded-lg p-1.5 border leading-relaxed">
         ${tramMode.wholeRoad
-          ? '道路をクリックすると<b>1本まるごと</b>併用軌道に追加されます。'
+          ? `道路をクリックすると<b>1本まるごと</b>${isBnd ? '境界線' : '併用軌道'}に追加されます。`
           : (!tramMode.anchor
             ? '① 道路上の<b>始点</b>をクリックしてください。'
             : '② 同じ道路の<b>終点</b>、または交差する<b>別の道路</b>をクリックすると自動で繋がります。')}
       </div>
-      <label class="flex items-center gap-1.5 p-1.5 rounded-lg bg-white border border-fuchsia-200 cursor-pointer text-[11px] font-semibold text-slate-700">
-        <input id="tm_wholeRoad" type="checkbox" ${tramMode.wholeRoad ? 'checked' : ''} class="accent-fuchsia-600"/>
+      <label class="flex items-center gap-1.5 p-1.5 rounded-lg bg-white border border-slate-200 cursor-pointer text-[11px] font-semibold text-slate-700">
+        <input id="tm_wholeRoad" type="checkbox" ${tramMode.wholeRoad ? 'checked' : ''} class="accent-indigo-600"/>
         <span>クリックした道路を1本まるごと選ぶ</span>
       </label>
-      ${!isTramStyle ? `<button type="button" id="tm_setTramStyleBtn" class="w-full py-1 rounded-lg bg-white border border-fuchsia-300 hover:bg-fuchsia-100 text-fuchsia-900 font-bold text-[10px]">✨ 路面電車（3本線）スタイルに切り替える</button>` : ''}
+      ${(!isBnd && !isTramStyle) ? `<button type="button" id="tm_setTramStyleBtn" class="w-full py-1 rounded-lg bg-white border border-fuchsia-300 hover:bg-fuchsia-100 text-fuchsia-900 font-bold text-[10px]">✨ 路面電車（3本線）スタイルに切り替える</button>` : ''}
       <div class="grid grid-cols-3 gap-1">
         <button type="button" id="tm_undoBtn" class="py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-[10px]">1つ戻す</button>
         <button type="button" id="tm_clearBtn" class="py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-[10px]">クリア</button>
-        <button type="button" id="tm_confirmBtn" class="py-1.5 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-bold text-[10px] shadow">確定 (${tramMode.segments.length})</button>
+        <button type="button" id="tm_confirmBtn" class="py-1.5 rounded-lg ${themeBtn} text-white font-bold text-[10px] shadow">確定 (${tramMode.segments.length})</button>
       </div>
-      <div class="text-[9px] text-slate-500">※確定すると下の「路線名・色・太さ・スタイル」設定で線路が作成されます（点数: ${pts.length}）。</div>
+      <div class="text-[9px] text-slate-500">※確定すると下の「${isBnd ? '住所界・丁目界・色・太さ' : '路線名・色・太さ・スタイル'}」設定で作成されます（点数: ${pts.length}）。</div>
     </div>`;
 }
 
@@ -2643,6 +2713,7 @@ export function renderRightPanel() {
         <div class="font-bold text-slate-800">ショートカット・操作ガイド</div>
         <ul class="list-disc pl-4 space-y-1 text-[11px]">
           <li><b>複数選択・グループ化</b>：Ctrl+クリックで複数選択 → Ctrl+G（解除: Ctrl+Shift+G）</li>
+          <li><b>描画の中止</b>：線を引いている途中で Delete キーを押すと即座に中止できます</li>
           <li><b>コピー・切り取り・貼付</b>：Ctrl+C / Ctrl+X / Ctrl+V（別エリアへの貼付も可）</li>
           <li><b>元に戻す・やり直す</b>：Ctrl+Z / Ctrl+Y（上部の ↩ / ↪ ボタン）</li>
           <li><b>検索・保存・新規</b>：Ctrl+F（地図内検索）、Ctrl+S（JSON保存）、Alt+N（新規地図）</li>
@@ -2661,7 +2732,7 @@ function renderDraftEditorHTML(tool) {
   const d = state.draft[tool];
   if (tool === 'rail') return `
     <div class="font-bold text-slate-800">鉄道・路面電車・バス路線</div>
-    ${tramMode.active ? renderTramModePanelHTML() : `
+    ${(tramMode.active && tramMode.target === 'rail') ? renderTramModePanelHTML() : `
       <button type="button" id="d_startTramModeBtn" class="w-full py-2 px-2.5 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-bold text-[11px] shadow-xs flex items-center justify-center gap-1.5">
         <span>🚋</span><span>道路に沿って併用軌道を引く（路面電車）</span>
       </button>`}
@@ -2764,10 +2835,18 @@ function renderDraftEditorHTML(tool) {
 
   if (tool === 'boundary') return `
     <div class="font-bold text-slate-800">境界線・住所界・丁目界</div>
-    ${blockMode.active ? renderBlockModePanelHTML() : `
-      <button type="button" id="d_startBlockModeBtn" class="w-full py-2 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] shadow-xs flex items-center justify-center gap-1.5">
-        <span>🏘️</span><span>道路で区切って町名・丁目エリアを作成</span>
-      </button>`}
+    ${blockMode.active ? renderBlockModePanelHTML() : (tramMode.active && tramMode.target === 'boundary' ? renderTramModePanelHTML() : `
+      <div class="space-y-1.5">
+        <button type="button" id="d_startBndTraceBtn" class="w-full py-2 px-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] shadow-xs flex items-center justify-center gap-1.5">
+          <span>📏</span><span>道路に沿って境界線を引く（住所界・丁目界）</span>
+        </button>
+        <button type="button" id="d_startBlockModeBtn" class="w-full py-2 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] shadow-xs flex items-center justify-center gap-1.5">
+          <span>🏘️</span><span>道路で区切って町名・丁目エリアを作成</span>
+        </button>
+        <button type="button" id="d_bndAboveRoadBtn" class="w-full py-1.5 px-2 rounded-lg border text-[10px] font-bold transition ${isBoundaryAboveRoad() ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'}">
+          ${isBoundaryAboveRoad() ? '✅ 境界線は道路より手前（タッチ選択OK）' : '⬆️ 境界線を道路より手前へ移動（選択しやすくする）'}
+        </button>
+      </div>`)}
     <div class="grid grid-cols-2 gap-1">
       <button class="bnd-preset py-1.5 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 text-[10px] font-bold" data-p="town">住所・町名界（上・優先）</button>
       <button class="bnd-preset py-1.5 rounded-lg border border-pink-200 bg-pink-50 hover:bg-pink-100 text-pink-800 text-[10px] font-bold" data-p="chome">丁目界（下側・細）</button>
@@ -2837,6 +2916,7 @@ function bindDraftEditorEvents(tool) {
         exitRoadAssistModes(true);
         if (state.drawingPoints.length) hooks.cancelDrawing?.();
         tramMode.active = true;
+        tramMode.target = 'rail';
         renderTramAssistOverlay();
         renderRightPanel();
         showToast('道路の上をクリックして路面電車の併用区間を指定してください', 3200);
@@ -2918,6 +2998,25 @@ function bindDraftEditorEvents(tool) {
     byId('d_curved').onchange = e => d.curved = e.target.checked;
   } else if (tool === 'boundary') {
     if (blockMode.active) bindBlockModePanelEvents();
+    if (tramMode.active && tramMode.target === 'boundary') bindTramModePanelEvents();
+    if (byId('d_startBndTraceBtn')) {
+      byId('d_startBndTraceBtn').onclick = () => {
+        if (!requireEditUnlocked()) return;
+        exitRoadAssistModes(true);
+        if (state.drawingPoints.length) hooks.cancelDrawing?.();
+        tramMode.active = true;
+        tramMode.target = 'boundary';
+        renderTramAssistOverlay();
+        renderRightPanel();
+        showToast('道路の上をクリックして境界線（住所界・丁目界）の区間を指定してください', 3200);
+      };
+    }
+    if (byId('d_bndAboveRoadBtn')) {
+      byId('d_bndAboveRoadBtn').onclick = () => {
+        setBoundaryAboveRoad(!isBoundaryAboveRoad(), false);
+        renderRightPanel();
+      };
+    }
     if (byId('d_startBlockModeBtn')) {
       byId('d_startBlockModeBtn').onclick = () => {
         if (!requireEditUnlocked()) return;
@@ -3158,6 +3257,10 @@ function renderSelectedEditorHTML(it) {
     ${renderRangeNumber('s_imgSaturate', '彩度', it.saturate ?? 100, 0, 200, 1, '%', 300)}
     ${renderLodSelect('s_lod', it.lod || 'wide')}`;
   else if (it.type === 'boundary') body = `
+    <div class="grid grid-cols-2 gap-1">
+      <button type="button" class="s-bnd-preset py-1.5 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 text-[10px] font-bold" data-p="town">住所・町名界（上）</button>
+      <button type="button" class="s-bnd-preset py-1.5 rounded-lg border border-pink-200 bg-pink-50 hover:bg-pink-100 text-pink-800 text-[10px] font-bold" data-p="chome">丁目界（下側・細）</button>
+    </div>
     <label class="block">
       <span class="text-slate-500 text-[11px]">重なり順（住所界が常に丁目界の上）</span>
       <select id="s_bndRank" class="w-full mt-0.5 px-2 py-1 border border-rose-300 rounded-lg bg-white text-[11px] font-semibold">
@@ -3527,6 +3630,14 @@ function bindSelectedEditorEvents(it) {
     bindRangeNumber('s_imgOpacity', 5, 100, 1, v => patch({ opacity: v }), 100);
     bindRangeNumber('s_imgSaturate', 0, 200, 1, v => patch({ saturate: v }), 300);
   } else if (it.type === 'boundary') {
+    document.querySelectorAll('.s-bnd-preset').forEach(b => b.onclick = () => {
+      const m = {
+        town: { boundaryRank: 'town', color: '#e11d48', width: 3.0, dash: '10 4 2 4', lod: 'wide' },
+        chome: { boundaryRank: 'chome', color: '#f472b6', width: 1.6, dash: '4 4', lod: 'mid' }
+      };
+      patch(m[b.dataset.p]);
+      renderAll(); renderRightPanel();
+    });
     if (byId('s_bndRank')) byId('s_bndRank').onchange = e => { patch({ boundaryRank: e.target.value }); renderAll(); };
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
@@ -4891,6 +5002,23 @@ export function initUIEvents() {
 
     window.addEventListener('keydown', e => {
       if (isEditableInputFocused()) return;
+      // パソコン限定：描画中や道路トレース・区画選択中に Delete キーで「中止」を実行
+      if (e.key === 'Delete' || e.code === 'Delete') {
+        if (state.drawingPoints.length > 0) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          hooks.cancelDrawing?.();
+          showToast('描画を中止しました（Delete）');
+          return;
+        }
+        if (blockMode.active || tramMode.active) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          exitRoadAssistModes(false);
+          showToast('モードを中止しました（Delete）');
+          return;
+        }
+      }
       if (e.code === 'Space') {
         spacePanActive = true;
         dom.containerEl?.classList.add('cursor-pan');
@@ -4914,7 +5042,7 @@ export function initUIEvents() {
           }
         }
       }
-    });
+    }, true);
     window.addEventListener('keyup', e => {
       if (e.code === 'Space') {
         spacePanActive = false;
