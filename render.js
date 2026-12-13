@@ -458,8 +458,10 @@ function drawRailCorePaths(gHalo, gMain, it, d, isSel, selCol, visStyle, lod, ex
     if (!it.dash) gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: isSel ? selCol : '#ffffff', 'stroke-width': w + (isSel ? Math.max(4, haloAdd + 2.5) : haloAdd), 'stroke-linecap':'round', 'stroke-linejoin':'round', ...extraAttrs }));
     else if (isSel) gHalo.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: selCol, 'stroke-width': w + 5, opacity: 0.45, ...extraAttrs }));
     gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': w, 'stroke-dasharray': it.dash || '', 'stroke-linecap': isRoundDash ? 'round' : (it.dash ? 'butt' : 'round'), 'stroke-linejoin':'round', ...extraAttrs }));
+    const isSleeper = !!(it.sleepers || it.railStyleId === 'private_mapple_sleeper');
     if (!it.dash && it.jnr) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(w * 0.45, w - 2.2), 'stroke-dasharray': `${Math.max(2, w * 2.2)} ${Math.max(2, w * 2.2)}`, ...extraAttrs }));
     else if (!it.dash && it.doubleLine) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke:'#ffffff', 'stroke-width': Math.max(0.04, w * 0.38), ...extraAttrs }));
+    else if (!it.dash && isSleeper) gMain.appendChild(createSvg('path', { d, fill:'none', 'data-lod': lod, style: visStyle, stroke: col, 'stroke-width': Math.max(4.4, w * 2.8), 'stroke-dasharray': `${round1(Math.max(0.9, w * 0.45))} ${round1(Math.max(5.5, w * 2.8))}`, 'stroke-linecap':'butt', 'stroke-linejoin':'miter', ...extraAttrs }));
   }
 }
 
