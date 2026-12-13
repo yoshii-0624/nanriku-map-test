@@ -19,7 +19,8 @@ import {
 import {
   updateViewport, updateLodVisibility, applyLayerOrder,
   renderAll, renderBaseImages, renderDraftLayer, exportMapImage, renderScaleHud,
-  renderRoads, findRoadIntersections, findOverpassAt, findAllCrossingsForRoad
+  renderRoads, renderOverpassesAndPins, findRoadIntersections, findOverpassAt,
+  findAllCrossingsForItem, normalizeTunnels
 } from "./render.js";
 import { initAIAssistant } from "./aiAssistant.js?v=5";
 
@@ -1244,13 +1245,57 @@ function bindLineLabelSection(prefix, obj, onPatch) {
 function renderFontSelect(id, currentFontId) {
   return `<select id="${id}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg bg-white text-[11px]">${FONT_OPTIONS.map(f => `<option value="${f.id}" ${currentFontId===f.id?'selected':''}>${esc(f.label)}</option>`).join('')}</select>`;
 }
+const EXTRA_RAIL_STYLES = [
+  { id: 'private_mapple_double', label: '私鉄（マップル風・細二重線）', jnr: false, doubleLine: true, tramTriple: false, sleepers: false, dash: '', color: '#1e293b', width: 3.2 },
+  { id: 'private_mapple_sleeper', label: '私鉄（マップル風・ケバ線／枕木付）', jnr: false, doubleLine: false, tramTriple: false, sleepers: true, dash: '', color: '#1e293b', width: 2.2 },
+  { id: 'subway_pink_alt', label: '地下鉄（マップル風・ピンク交互）', jnr: true, doubleLine: false, tramTriple: false, sleepers: false, dash: '', color: '#db2777', width: 3.8 },
+  { id: 'subway_blue_alt', label: '地下鉄（マップル風・水色交互）', jnr: true, doubleLine: false, tramTriple: false, sleepers: false, dash: '', color: '#0284c7', width: 3.8 },
+  { id: 'subway_solid_red', label: '地下鉄・詳細図（赤・実線）', jnr: false, doubleLine: false, tramTriple: false, sleepers: false, dash: '', color: '#dc2626', width: 3.2 },
+  { id: 'subway_solid_magenta', label: '地下鉄・詳細図（赤紫・実線）', jnr: false, doubleLine: false, tramTriple: false, sleepers: false, dash: '', color: '#a21caf', width: 3.2 }
+];
+
+function getAllRailStyles() {
+  const baseIds = new Set(RAIL_STYLES.map(s => s.id));
+  return [...RAIL_STYLES, ...EXTRA_RAIL_STYLES.filter(s => !baseIds.has(s.id))];
+}
+
+function detectRailStyleIdEx(obj) {
+  if (obj?.railStyleId && EXTRA_RAIL_STYLES.some(s => s.id === obj.railStyleId)) {
+    return obj.railStyleId;
+  }
+  if (obj?.sleepers) return 'private_mapple_sleeper';
+  return detectRailStyleId(obj);
+}
+
+function getRailStylePatchEx(styleId, isDraft = false) {
+  const extra = EXTRA_RAIL_STYLES.find(s => s.id === styleId);
+  if (extra) {
+    return {
+      railStyleId: extra.id,
+      jnr: extra.jnr,
+      doubleLine: extra.doubleLine,
+      tramTriple: extra.tramTriple,
+      sleepers: extra.sleepers,
+      dash: extra.dash,
+      color: extra.color,
+      width: extra.width
+    };
+  }
+  return { ...getRailStylePatch(styleId, isDraft), sleepers: false };
+}
+
 function renderRailStyleSelect(id, currentStyleId) {
-  return `<label class="block"><span class="text-slate-500 text-[11px]">線路の表示種類</span><select id="${id}" class="w-full mt-0.5 px-2 py-1.5 border border-indigo-300 rounded-lg bg-white text-[11px] font-semibold">${RAIL_STYLES.map(s => `<option value="${s.id}" ${currentStyleId===s.id?'selected':''}>${esc(s.label)}</option>`).join('')}</select></label>`;
+  const all = getAllRailStyles();
+  return `<label class="block"><span class="text-slate-500 text-[11px]">線路の表示種類</span><select id="${id}" class="w-full mt-0.5 px-2 py-1.5 border border-indigo-300 rounded-lg bg-white text-[11px] font-semibold">${all.map(s => `<option value="${s.id}" ${currentStyleId===s.id?'selected':''}>${esc(s.label)}</option>`).join('')}</select></label>`;
 }
 const EXTRA_ROAD_PRESETS = [
   { id: 'ramp_exp', label: '高速ランプ（1車線・IC用）', roadType: 'ramp', color: '#2da46e', borderColor: '#166534', width: 3.6, lod: 'wide', oneWay: true },
   { id: 'ramp_urban', label: '都市高速・首都高ランプ（1車線）', roadType: 'ramp', color: '#0284c7', borderColor: '#075985', width: 3.4, lod: 'wide', oneWay: true },
-  { id: 'local_1lane', label: '一般道・細道（1車線）', roadType: 'local_1lane', color: '#ffffff', borderColor: '#64748b', width: 2.8, lod: 'detail', oneWay: false }
+  { id: 'local_1lane', label: '一般道・細道（1車線）', roadType: 'local_1lane', color: '#ffffff', borderColor: '#64748b', width: 2.8, lod: 'detail', oneWay: false },
+  { id: 'max_mapple_exp', label: 'MAXマップル・高速道路（青緑）', roadType: 'expressway', color: '#288578', borderColor: '#134e4a', width: 7, lod: 'wide', oneWay: false },
+  { id: 'max_mapple_nat', label: 'MAXマップル・国道（赤えんじ）', roadType: 'national', color: '#c83748', borderColor: '#5c1922', width: 5.5, lod: 'wide', oneWay: false },
+  { id: 'max_mapple_pref', label: 'MAXマップル・主要地方道（黄）', roadType: 'prefectural', color: '#f6d34a', borderColor: '#64748b', width: 4.5, lod: 'mid', oneWay: false },
+  { id: 'max_mapple_local', label: 'MAXマップル・一般道（白）', roadType: 'local', color: '#ffffff', borderColor: '#64748b', width: 3.4, lod: 'detail', oneWay: false }
 ];
 
 function getAllRoadPresets() {
@@ -1268,13 +1313,140 @@ function detectRoadPresetId(obj) {
 }
 
 function getRoadKindTag(it) {
-  if (!it) return '道路';
+  if (!it) return '線';
+  if (it.type === 'rail') return '鉄道';
+  if (it.type === 'river') return '河川・水路';
   if (it.roadType === 'expressway') return '高速道路';
   if (it.roadType === 'ramp') return 'ICランプ(1車線)';
   if (it.roadType === 'national') return '国道';
   if (it.roadType === 'prefectural') return '県道・主要道';
   if (it.roadType === 'local_1lane') return '1車線細道';
   return '一般道';
+}
+
+function renderCrossingsSection(it) {
+  const crossings = findAllCrossingsForItem(it.id);
+  const crossListHtml = crossings.length
+    ? crossings.map((c, ci) => {
+        const isOvp = !!c.overpass;
+        let statusTxt = '平面交差';
+        if (isOvp) {
+          const br = c.overpass.bridge ? '・橋' : '';
+          const un = c.overpass.underpass ? '・地下' : '';
+          statusTxt = c.overpass.topId === it.id
+            ? `⬆️ 上${br}${un}`
+            : `⬇️ 下（${esc(getItemDisplayTitle(c.roadB))}が上${br}）`;
+        }
+        return `<button type="button" class="s-road-cross-btn w-full flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border ${isOvp ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200 text-slate-700'} hover:border-indigo-400 text-[10px] text-left" data-ci="${ci}">
+          <span class="truncate font-semibold">× ${esc(getItemDisplayTitle(c.roadB))} <span class="text-slate-400 font-normal">(${getRoadKindTag(c.roadB)})</span></span>
+          <span class="shrink-0 font-bold ${isOvp ? 'text-emerald-700' : 'text-indigo-600'}">${statusTxt}</span>
+        </button>`;
+      }).join('')
+    : '<div class="text-[10px] text-slate-400">他の道路・鉄道・河川との交差はありません</div>';
+
+  const showBatch = crossings.length > 0 && (it.type === 'rail' || it.roadType === 'expressway' || it.roadType === 'ramp');
+  return `
+    <div class="p-2 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-1.5">
+      <div class="flex items-center justify-between gap-1">
+        <span class="text-[11px] font-bold text-indigo-900">🌉 立体交差・橋（${crossings.length}件）</span>
+        <span class="text-[9px] text-indigo-700">地図上の「＋ / ⇅ / 橋」でも変更可</span>
+      </div>
+      <div class="space-y-1 max-h-32 overflow-y-auto">${crossListHtml}</div>
+      ${showBatch ? `<button type="button" id="s_itemAllOverpassBtn" class="w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px]">⚡ 交差点をすべて上（高架・川は橋）にする</button>` : ''}
+    </div>`;
+}
+
+function bindCrossingsSection(it) {
+  const crossings = findAllCrossingsForItem(it.id);
+  document.querySelectorAll('.s-road-cross-btn').forEach(btn => {
+    btn.onclick = () => {
+      const c = crossings[+btn.dataset.ci];
+      if (c) openCrossingModal(c.roadA.id, c.roadB.id, c.x, c.y);
+    };
+  });
+  const batchBtn = document.getElementById('s_itemAllOverpassBtn');
+  if (batchBtn) batchBtn.onclick = () => applyAllOverpassesForExpressway(it.id);
+}
+
+function renderTunnelSection(it) {
+  const pts = toArraySafe(it.points);
+  const n = pts.length;
+  const tunnels = normalizeTunnels(it);
+  const listHtml = tunnels.length
+    ? tunnels.map((t, idx) => `
+        <div class="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-white border border-slate-200 text-[10px]">
+          <span class="font-bold text-slate-800">頂点 ${t.from + 1} → ${t.to + 1} <span class="ml-1 px-1.5 py-0.5 rounded ${t.kind === 'underpass' ? 'bg-sky-100 text-sky-800' : 'bg-slate-200 text-slate-700'} text-[9px]">${t.kind === 'underpass' ? 'アンダーパス' : 'トンネル'}</span></span>
+          <button type="button" class="s-tun-del px-1.5 py-0.5 rounded text-rose-600 hover:bg-rose-50 font-bold" data-ti="${idx}">✕</button>
+        </div>`).join('')
+    : '<div class="text-[10px] text-slate-400">区間は未設定です（地図上の頂点番号 1, 2, 3… を参照）</div>';
+
+  const fromOpts = n >= 2 ? Array.from({ length: n - 1 }, (_, i) => `<option value="${i}">頂点 ${i + 1}</option>`).join('') : '';
+  const toOpts = n >= 2 ? Array.from({ length: n - 1 }, (_, i) => `<option value="${i + 1}" ${i === 0 ? 'selected' : ''}>頂点 ${i + 2}</option>`).join('') : '';
+
+  return `
+    <div class="p-2 rounded-xl bg-slate-100/80 border border-slate-300 space-y-1.5">
+      <div class="flex items-center justify-between gap-1">
+        <span class="text-[11px] font-bold text-slate-800">🕳️ トンネル・アンダーパス（頂点間）</span>
+        <span class="text-[9px] text-slate-500">頂点数: ${n}</span>
+      </div>
+      <div class="space-y-1 max-h-28 overflow-y-auto">${listHtml}</div>
+      ${n >= 2 ? `
+        <div class="pt-1 border-t border-slate-200 space-y-1.5">
+          <div class="grid grid-cols-2 gap-1.5">
+            <label class="block"><span class="text-[9px] text-slate-500">開始頂点</span><select id="s_tun_from" class="w-full px-1.5 py-1 border border-slate-300 rounded-lg bg-white text-[10px] font-semibold">${fromOpts}</select></label>
+            <label class="block"><span class="text-[9px] text-slate-500">終了頂点</span><select id="s_tun_to" class="w-full px-1.5 py-1 border border-slate-300 rounded-lg bg-white text-[10px] font-semibold">${toOpts}</select></label>
+          </div>
+          <div class="flex gap-1.5">
+            <select id="s_tun_kind" class="flex-1 min-w-0 px-1.5 py-1 border border-slate-300 rounded-lg bg-white text-[10px] font-semibold">
+              <option value="tunnel">トンネル（坑口 ）（ 付）</option>
+              <option value="underpass">アンダーパス（地下道 ][ 付）</option>
+            </select>
+            <button type="button" id="s_tun_add" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-[10px] shrink-0">＋ 追加</button>
+          </div>
+        </div>` : '<div class="text-[10px] text-slate-400">頂点が2点以上必要です</div>'}
+    </div>`;
+}
+
+function bindTunnelSection(it, patch) {
+  const cur = state.items[it.id];
+  if (!cur) return;
+  const fromEl = document.getElementById('s_tun_from');
+  const toEl = document.getElementById('s_tun_to');
+  if (fromEl && toEl) {
+    fromEl.onchange = () => {
+      const f = +fromEl.value;
+      if (+toEl.value <= f) toEl.value = String(f + 1);
+    };
+  }
+  const addBtn = document.getElementById('s_tun_add');
+  if (addBtn && fromEl && toEl) {
+    addBtn.onclick = () => {
+      if (!requireEditUnlocked()) return;
+      const f = +fromEl.value, to = +toEl.value;
+      if (f >= to) { showToast('終了頂点は開始頂点より後を選んでください'); return; }
+      const kind = document.getElementById('s_tun_kind')?.value === 'underpass' ? 'underpass' : 'tunnel';
+      const next = [...normalizeTunnels(state.items[it.id])];
+      const dup = next.findIndex(x => x.from === f && x.to === to);
+      if (dup >= 0) next[dup] = { from: f, to, kind };
+      else next.push({ from: f, to, kind });
+      recordHistory();
+      saveItem({ ...state.items[it.id], tunnels: next });
+      renderRightPanel();
+      showToast(`頂点 ${f + 1}〜${to + 1} を${kind === 'underpass' ? 'アンダーパス' : 'トンネル'}に設定しました`);
+    };
+  }
+  document.querySelectorAll('.s-tun-del').forEach(btn => {
+    btn.onclick = () => {
+      if (!requireEditUnlocked()) return;
+      const idx = +btn.dataset.ti;
+      const next = [...normalizeTunnels(state.items[it.id])];
+      next.splice(idx, 1);
+      recordHistory();
+      saveItem({ ...state.items[it.id], tunnels: next });
+      renderRightPanel();
+      showToast('区間を削除しました');
+    };
+  });
 }
 
 function renderRoadTypeSelect(id, currentPresetId) {
@@ -1391,6 +1563,7 @@ function ensurePassThroughStyle() {
     svg.tool-pass-through #layer-text {
       pointer-events: none !important;
     }
+    svg.tool-pass-through #layer-crossing-pins,
     svg.tool-pass-through .road-crossing-pin,
     svg.tool-pass-through .road-crossing-pin * {
       pointer-events: all !important;
@@ -1648,7 +1821,10 @@ function renderDraftEditorHTML(tool) {
   const d = state.draft[tool];
   if (tool === 'rail') return `
     <div class="font-bold text-slate-800">鉄道・路面電車・バス路線</div>
-    ${renderRailStyleSelect('d_railStyle', detectRailStyleId(d))}
+    <button type="button" id="d_toggleCrossingsBtn" class="w-full py-1.5 px-2.5 rounded-xl border text-[11px] font-bold transition ${state.showAllRoadCrossings ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'}">
+      🌉 立体交差・橋ピン表示: ${state.showAllRoadCrossings ? 'ON（交差点をタップして設定）' : 'OFF（タップで全交差点表示）'}
+    </button>
+    ${renderRailStyleSelect('d_railStyle', detectRailStyleIdEx(d))}
     <label class="block"><span class="text-slate-500">路線名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '路線カラー', d.color)}
     ${renderMetricRange('d_width', '太さ', d.width, 0.1, 16, 0.1, 16, true)}
@@ -1767,7 +1943,10 @@ function renderDraftEditorHTML(tool) {
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_merge" type="checkbox" ${d.autoMerge?'checked':''} class="accent-indigo-600"/><span>重なる同種地形を自動合体</span></label>`;
 
   if (tool === 'river') return `
-    <div class="font-bold text-slate-800">河川を引く</div>
+    <div class="font-bold text-slate-800">河川・水路を引く</div>
+    <button type="button" id="d_toggleCrossingsBtn" class="w-full py-1.5 px-2.5 rounded-xl border text-[11px] font-bold transition ${state.showAllRoadCrossings ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'}">
+      🌉 立体交差・橋ピン表示: ${state.showAllRoadCrossings ? 'ON（交差点をタップして設定）' : 'OFF（タップで全交差点表示）'}
+    </button>
     <label class="block"><span class="text-slate-500">河川名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '川の色', d.color)}
     ${renderMetricRange('d_width', '川幅', d.width, 0.5, 40, 0.5, 60)}
@@ -1780,9 +1959,14 @@ function renderDraftEditorHTML(tool) {
 function bindDraftEditorEvents(tool) {
   const d = state.draft[tool], byId = id => document.getElementById(id);
   if (byId('d_lod')) byId('d_lod').onchange = e => d.lod = e.target.value;
+  if (byId('d_toggleCrossingsBtn')) byId('d_toggleCrossingsBtn').onclick = () => {
+    state.showAllRoadCrossings = !state.showAllRoadCrossings;
+    renderOverpassesAndPins(); renderRightPanel();
+    if (state.showAllRoadCrossings) showToast('交差点の「＋」「⇅」「橋」をタップして立体交差・橋を設定できます');
+  };
   bindLineLabelSection('d', d, p => Object.assign(d, p));
   if (tool === 'rail') {
-    byId('d_railStyle').onchange = e => { Object.assign(d, getRailStylePatch(e.target.value, true)); renderRightPanel(); };
+    byId('d_railStyle').onchange = e => { Object.assign(d, getRailStylePatchEx(e.target.value, true)); renderRightPanel(); };
     byId('d_name').oninput = e => d.name = e.target.value;
     bindColorControl('d_color', c => d.color = c);
     bindMetricRange('d_width', 0.1, 16, 0.1, v => d.width = v, 16);
@@ -1801,11 +1985,7 @@ function bindDraftEditorEvents(tool) {
     byId('d_major').onchange = e => d.major = e.target.checked;
   } else if (tool === 'road') {
     if (byId('d_openIcPresetBtn')) byId('d_openIcPresetBtn').onclick = () => { if (requireEditUnlocked()) openIcPresetModal(); };
-    if (byId('d_toggleCrossingsBtn')) byId('d_toggleCrossingsBtn').onclick = () => {
-      state.showAllRoadCrossings = !state.showAllRoadCrossings;
-      renderRoads(); renderRightPanel();
-      if (state.showAllRoadCrossings) showToast('交差点の「＋」「⇅」をタップして立体交差を設定できます');
-    };
+
     byId('d_roadType').onchange = e => {
       const p = getAllRoadPresets().find(r => r.id === e.target.value);
       if (p) {
@@ -1887,7 +2067,9 @@ function bindDraftEditorEvents(tool) {
 function renderSelectedEditorHTML(it) {
   let body = '';
   if (it.type === 'rail') body = `
-    ${renderRailStyleSelect('s_railStyle', detectRailStyleId(it))}
+    ${renderCrossingsSection(it)}
+    ${renderTunnelSection(it)}
+    ${renderRailStyleSelect('s_railStyle', detectRailStyleIdEx(it))}
     <label class="block"><span class="text-slate-500">路線名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '路線カラー', it.color||'#1e293b')}
     ${renderMetricRange('s_width', '太さ', it.width ?? 5, 0.1, 16, 0.1, 16, true)}
@@ -1907,28 +2089,9 @@ function renderSelectedEditorHTML(it) {
     ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-1.5"><input id="s_major" type="checkbox" ${it.major?'checked':''} class="accent-indigo-600"/><span>主要駅</span></label>`;
   else if (it.type === 'road') {
-    const crossings = findAllCrossingsForRoad(it.id);
-    const crossListHtml = crossings.length
-      ? crossings.map((c, ci) => {
-          const isOvp = !!c.overpass;
-          const statusTxt = !isOvp
-            ? '平面交差'
-            : (c.overpass.topId === it.id ? '⬆️ この道路が上' : `⬆️ ${esc(getItemDisplayTitle(c.roadB))}が上`);
-          return `<button type="button" class="s-road-cross-btn w-full flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border ${isOvp ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200 text-slate-700'} hover:border-indigo-400 text-[10px] text-left" data-ci="${ci}">
-            <span class="truncate font-semibold">× ${esc(getItemDisplayTitle(c.roadB))}</span>
-            <span class="shrink-0 font-bold ${isOvp ? 'text-emerald-700' : 'text-indigo-600'}">${statusTxt}</span>
-          </button>`;
-        }).join('')
-      : '<div class="text-[10px] text-slate-400">他の道路との交差はありません</div>';
     body = `
-    <div class="p-2 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-1.5">
-      <div class="flex items-center justify-between gap-1">
-        <span class="text-[11px] font-bold text-indigo-900">🌉 交差点・立体交差（${crossings.length}件）</span>
-        <span class="text-[9px] text-indigo-700">地図上の「＋ / ⇅」でも変更可</span>
-      </div>
-      <div class="space-y-1 max-h-32 overflow-y-auto">${crossListHtml}</div>
-      ${crossings.length > 0 && (it.roadType === 'expressway' || it.roadType === 'ramp') ? `<button type="button" id="s_roadAllOverpassBtn" class="w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px]">⚡ 一般道との交差点をすべて立体交差（上）にする</button>` : ''}
-    </div>
+    ${renderCrossingsSection(it)}
+    ${renderTunnelSection(it)}
     ${renderRoadTypeSelect('s_roadType', detectRoadPresetId(it))}
     <label class="block"><span class="text-slate-500">道路名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '中身の色', it.color||'#f59e0b')}
@@ -2101,6 +2264,7 @@ function renderSelectedEditorHTML(it) {
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線（ベジェ）</span></label>
     <button id="s_merge_btn" class="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">重なる同種地形を合体</button>`;
   else if (it.type === 'river') body = `
+    ${renderCrossingsSection(it)}
     <label class="block"><span class="text-slate-500">河川名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('s_color', '川の色', it.color||'#7cc7ed')}
     ${renderMetricRange('s_width', '川幅', it.width ?? 6, 0.5, 40, 0.5, 60)}
@@ -2174,7 +2338,9 @@ function bindSelectedEditorEvents(it) {
   bindLineLabelSection('s', it, patch);
 
   if (it.type === 'rail') {
-    byId('s_railStyle').onchange = e => { patch(getRailStylePatch(e.target.value, false)); renderRightPanel(); };
+    bindCrossingsSection(it);
+    bindTunnelSection(it, patch);
+    byId('s_railStyle').onchange = e => { patch(getRailStylePatchEx(e.target.value, false)); renderRightPanel(); };
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
     bindMetricRange('s_width', 0.1, 16, 0.1, v => patch({ width: v }), 16);
@@ -2192,16 +2358,8 @@ function bindSelectedEditorEvents(it) {
     bindColorControl('s_color', c => patch({ color: c }));
     byId('s_major').onchange = e => patch({ major: e.target.checked });
   } else if (it.type === 'road') {
-    const crossings = findAllCrossingsForRoad(it.id);
-    document.querySelectorAll('.s-road-cross-btn').forEach(btn => {
-      btn.onclick = () => {
-        const c = crossings[+btn.dataset.ci];
-        if (c) openCrossingModal(c.roadA.id, c.roadB.id, c.x, c.y);
-      };
-    });
-    if (byId('s_roadAllOverpassBtn')) {
-      byId('s_roadAllOverpassBtn').onclick = () => applyAllOverpassesForExpressway(it.id);
-    }
+    bindCrossingsSection(it);
+    bindTunnelSection(it, patch);
     byId('s_roadType').onchange = e => {
       const p = getAllRoadPresets().find(r => r.id === e.target.value);
       if (p) {
@@ -2452,6 +2610,7 @@ function bindSelectedEditorEvents(it) {
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
     byId('s_merge_btn').onclick = () => mergeOverlappingTerrains(state.items[it.id]);
   } else if (it.type === 'river') {
+    bindCrossingsSection(it);
     byId('s_name').oninput = e => patch({ name: e.target.value });
     bindColorControl('s_color', c => patch({ color: c }));
     bindMetricRange('s_width', 0.5, 40, 0.5, v => patch({ width: v }), 60);
@@ -2463,10 +2622,9 @@ function bindSelectedEditorEvents(it) {
 // ==================== 立体交差（交差点タップ）モーダル ====================
 let activeCrossing = null;
 
-function setOverpassChoice(topId, bottomId, x, y) {
+function setOverpassChoice(topId, bottomId, x, y, bridge = false, underpass = false) {
   if (!requireEditUnlocked()) return;
   if (!Array.isArray(state.roadOverpasses)) state.roadOverpasses = [];
-  // 同じ交点の既存設定を除去
   state.roadOverpasses = state.roadOverpasses.filter(ov => {
     if (!ov) return false;
     const samePair = (ov.topId === topId && ov.bottomId === bottomId) || (ov.topId === bottomId && ov.bottomId === topId);
@@ -2474,10 +2632,13 @@ function setOverpassChoice(topId, bottomId, x, y) {
     return Math.hypot((ov.x || 0) - x, (ov.y || 0) - y) >= 48;
   });
   if (topId && bottomId) {
-    state.roadOverpasses.push({ id: uid('ovp'), topId, bottomId, x: round1(x), y: round1(y) });
+    state.roadOverpasses.push({
+      id: uid('ovp'), topId, bottomId, x: round1(x), y: round1(y),
+      bridge: !!bridge, underpass: !!underpass
+    });
   }
   saveMeta();
-  renderRoads();
+  renderOverpassesAndPins();
   renderRightPanel();
 }
 
@@ -2491,7 +2652,7 @@ function clearOverpassChoice(idA, idB, x, y) {
     return Math.hypot((ov.x || 0) - x, (ov.y || 0) - y) >= 48;
   });
   saveMeta();
-  renderRoads();
+  renderOverpassesAndPins();
   renderRightPanel();
 }
 
@@ -2499,35 +2660,40 @@ function applyAllOverpassesForExpressway(expId) {
   if (!requireEditUnlocked()) return;
   const exp = state.items[expId];
   if (!exp) return;
-  const crossings = findAllCrossingsForRoad(expId);
+  const crossings = findAllCrossingsForItem(expId);
   let count = 0;
   if (!Array.isArray(state.roadOverpasses)) state.roadOverpasses = [];
   crossings.forEach(c => {
-    if (c.roadB.roadType === 'expressway') return;
+    if (exp.type === 'road' && c.roadB.roadType === 'expressway') return;
+    if (exp.type === 'rail' && c.roadB.type === 'rail') return;
     state.roadOverpasses = state.roadOverpasses.filter(ov => {
       if (!ov) return false;
       const samePair = (ov.topId === expId && ov.bottomId === c.roadB.id) || (ov.topId === c.roadB.id && ov.bottomId === expId);
       if (!samePair) return true;
       return Math.hypot((ov.x || 0) - c.x, (ov.y || 0) - c.y) >= 48;
     });
-    state.roadOverpasses.push({ id: uid('ovp'), topId: expId, bottomId: c.roadB.id, x: round1(c.x), y: round1(c.y) });
+    const isBridge = c.roadB.type === 'river';
+    state.roadOverpasses.push({
+      id: uid('ovp'), topId: expId, bottomId: c.roadB.id,
+      x: round1(c.x), y: round1(c.y), bridge: isBridge, underpass: false
+    });
     count++;
   });
   saveMeta();
-  renderRoads();
+  renderOverpassesAndPins();
   renderRightPanel();
   document.getElementById('crossingModal')?.classList.add('hidden');
-  showToast(count > 0 ? `${count}箇所の交差点を立体交差（上）にしました` : '対象の一般道との交差点はありません');
+  showToast(count > 0 ? `${count}箇所の交差点を立体交差（川は橋）にしました` : '対象の交差点はありません');
 }
 
 export function openCrossingModal(idA, idB, x, y) {
   const rA = state.items[idA], rB = state.items[idB];
   if (!rA || !rB) return;
-  // 高速道路があれば常に①側に表示して選びやすくする
+  // 優先表示順：高速道路 > 鉄道 > 一般道 > 河川
+  const rank = it => it.roadType === 'expressway' ? 4 : (it.type === 'rail' ? 3 : (it.type === 'road' ? 2 : 1));
   let first = rA, second = rB;
-  if (rB.roadType === 'expressway' && rA.roadType !== 'expressway') {
-    first = rB; second = rA;
-  }
+  if (rank(rB) > rank(rA)) { first = rB; second = rA; }
+
   activeCrossing = { idA: first.id, idB: second.id, x, y };
   const ov = findOverpassAt(first.id, second.id, x, y);
 
@@ -2536,14 +2702,23 @@ export function openCrossingModal(idA, idB, x, y) {
 
   const statusEl = document.getElementById('crossCurrentStatus');
   if (statusEl) {
-    if (!ov) statusEl.textContent = '➕ 平面交差（つながる）';
-    else if (ov.topId === first.id) statusEl.textContent = `🌉 立体交差：${getItemDisplayTitle(first)} が上`;
-    else statusEl.textContent = `🌉 立体交差：${getItemDisplayTitle(second)} が上`;
+    if (!ov) statusEl.textContent = '➕ 平面交差（通常）';
+    else {
+      const topName = ov.topId === first.id ? getItemDisplayTitle(first) : getItemDisplayTitle(second);
+      const extras = [ov.bridge ? '橋表記' : '', ov.underpass ? 'アンダーパス' : ''].filter(Boolean).join('・');
+      statusEl.textContent = `🌉 立体交差：${topName} が上${extras ? `（${extras}）` : ''}`;
+    }
   }
   const infoA = document.getElementById('crossRoadAInfo');
   const infoB = document.getElementById('crossRoadBInfo');
   if (infoA) infoA.innerHTML = `<span class="inline-block w-2.5 h-2.5 rounded-full mr-1 align-middle border border-slate-400" style="background:${esc(first.color || '#f59e0b')}"></span>${esc(nameA)}`;
   if (infoB) infoB.innerHTML = `<span class="inline-block w-2.5 h-2.5 rounded-full mr-1 align-middle border border-slate-400" style="background:${esc(second.color || '#f59e0b')}"></span>${esc(nameB)}`;
+
+  // 橋＆アンダーパストグルの初期状態（川との初設定時は橋をデフォルトONに）
+  const bridgeCb = document.getElementById('crossBridgeToggle');
+  const underCb = document.getElementById('crossUnderpassToggle');
+  if (bridgeCb) bridgeCb.checked = ov ? !!ov.bridge : (first.type === 'river' || second.type === 'river');
+  if (underCb) underCb.checked = ov ? !!ov.underpass : false;
 
   const lblA = document.getElementById('crossSetATopLabel');
   const lblB = document.getElementById('crossSetBTopLabel');
@@ -2561,11 +2736,12 @@ export function openCrossingModal(idA, idB, x, y) {
 
   const batchBtn = document.getElementById('crossBatchExpresswayBtn');
   if (batchBtn) {
-    const expRoad = (first.roadType === 'expressway' || first.roadType === 'ramp') ? first : ((second.roadType === 'expressway' || second.roadType === 'ramp') ? second : null);
-    if (expRoad) {
+    const canBatch = it => it.type === 'rail' || it.roadType === 'expressway' || it.roadType === 'ramp';
+    const targetLine = canBatch(first) ? first : (canBatch(second) ? second : null);
+    if (targetLine) {
       batchBtn.classList.remove('hidden');
-      batchBtn.textContent = `⚡ 「${getItemDisplayTitle(expRoad)}」の一般道との交差点をすべて上（高架）にする`;
-      batchBtn.dataset.expId = expRoad.id;
+      batchBtn.textContent = `⚡ 「${getItemDisplayTitle(targetLine)}」の交差点をすべて上（川は橋）にする`;
+      batchBtn.dataset.expId = targetLine.id;
     } else {
       batchBtn.classList.add('hidden');
     }
@@ -3675,17 +3851,33 @@ export function initUIEvents() {
 
   on('closeCrossingModalBtn', 'onclick', () => document.getElementById('crossingModal')?.classList.add('hidden'));
   on('crossingModal', 'onclick', e => { if (e.target.id === 'crossingModal') e.target.classList.add('hidden'); });
+  const getCrossOpts = () => ({
+    bridge: !!document.getElementById('crossBridgeToggle')?.checked,
+    underpass: !!document.getElementById('crossUnderpassToggle')?.checked
+  });
+  const syncActiveOverpassOpts = () => {
+    if (!activeCrossing) return;
+    const ov = findOverpassAt(activeCrossing.idA, activeCrossing.idB, activeCrossing.x, activeCrossing.y);
+    if (!ov) return;
+    const { bridge, underpass } = getCrossOpts();
+    setOverpassChoice(ov.topId, ov.bottomId, activeCrossing.x, activeCrossing.y, bridge, underpass);
+  };
+  on('crossBridgeToggle', 'onchange', syncActiveOverpassOpts);
+  on('crossUnderpassToggle', 'onchange', syncActiveOverpassOpts);
+
   on('crossSetATopBtn', 'onclick', () => {
     if (!activeCrossing) return;
-    setOverpassChoice(activeCrossing.idA, activeCrossing.idB, activeCrossing.x, activeCrossing.y);
+    const { bridge, underpass } = getCrossOpts();
+    setOverpassChoice(activeCrossing.idA, activeCrossing.idB, activeCrossing.x, activeCrossing.y, bridge, underpass);
     document.getElementById('crossingModal')?.classList.add('hidden');
-    showToast('立体交差に設定しました');
+    showToast(bridge ? '立体交差（橋表記）に設定しました' : '立体交差に設定しました');
   });
   on('crossSetBTopBtn', 'onclick', () => {
     if (!activeCrossing) return;
-    setOverpassChoice(activeCrossing.idB, activeCrossing.idA, activeCrossing.x, activeCrossing.y);
+    const { bridge, underpass } = getCrossOpts();
+    setOverpassChoice(activeCrossing.idB, activeCrossing.idA, activeCrossing.x, activeCrossing.y, bridge, underpass);
     document.getElementById('crossingModal')?.classList.add('hidden');
-    showToast('立体交差に設定しました');
+    showToast(bridge ? '立体交差（橋表記）に設定しました' : '立体交差に設定しました');
   });
   on('crossSetFlatBtn', 'onclick', () => {
     if (!activeCrossing) return;
