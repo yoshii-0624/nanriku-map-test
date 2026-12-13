@@ -2629,7 +2629,7 @@ function setOverpassChoice(topId, bottomId, x, y, bridge = false, underpass = fa
     if (!ov) return false;
     const samePair = (ov.topId === topId && ov.bottomId === bottomId) || (ov.topId === bottomId && ov.bottomId === topId);
     if (!samePair) return true;
-    return Math.hypot((ov.x || 0) - x, (ov.y || 0) - y) >= 48;
+    return Math.hypot((ov.x || 0) - x, (ov.y || 0) - y) >= 100;
   });
   if (topId && bottomId) {
     state.roadOverpasses.push({
@@ -2638,21 +2638,22 @@ function setOverpassChoice(topId, bottomId, x, y, bridge = false, underpass = fa
     });
   }
   saveMeta();
-  renderOverpassesAndPins();
+  renderAll();
   renderRightPanel();
 }
 
-function clearOverpassChoice(idA, idB, x, y) {
+function clearOverpassChoice(idA, idB, x, y, ovId = null) {
   if (!requireEditUnlocked()) return;
   if (!Array.isArray(state.roadOverpasses)) state.roadOverpasses = [];
   state.roadOverpasses = state.roadOverpasses.filter(ov => {
     if (!ov) return false;
+    if (ovId && ov.id === ovId) return false;
     const samePair = (ov.topId === idA && ov.bottomId === idB) || (ov.topId === idB && ov.bottomId === idA);
     if (!samePair) return true;
-    return Math.hypot((ov.x || 0) - x, (ov.y || 0) - y) >= 48;
+    return Math.hypot((ov.x || 0) - x, (ov.y || 0) - y) >= 120;
   });
   saveMeta();
-  renderOverpassesAndPins();
+  renderAll();
   renderRightPanel();
 }
 
@@ -2670,7 +2671,7 @@ function applyAllOverpassesForExpressway(expId) {
       if (!ov) return false;
       const samePair = (ov.topId === expId && ov.bottomId === c.roadB.id) || (ov.topId === c.roadB.id && ov.bottomId === expId);
       if (!samePair) return true;
-      return Math.hypot((ov.x || 0) - c.x, (ov.y || 0) - c.y) >= 48;
+      return Math.hypot((ov.x || 0) - c.x, (ov.y || 0) - c.y) >= 100;
     });
     const isBridge = c.roadB.type === 'river';
     state.roadOverpasses.push({
@@ -2694,8 +2695,8 @@ export function openCrossingModal(idA, idB, x, y) {
   let first = rA, second = rB;
   if (rank(rB) > rank(rA)) { first = rB; second = rA; }
 
-  activeCrossing = { idA: first.id, idB: second.id, x, y };
   const ov = findOverpassAt(first.id, second.id, x, y);
+  activeCrossing = { idA: first.id, idB: second.id, x, y, ovId: ov?.id || null };
 
   const nameA = `${getItemDisplayTitle(first)}（${getRoadKindTag(first)}）`;
   const nameB = `${getItemDisplayTitle(second)}（${getRoadKindTag(second)}）`;
@@ -3833,25 +3834,48 @@ export function initUIEvents() {
 
 
   // ==================== 頂点優先判定・交差点ピンタップ・PCマウス直接移動 ====================
-  const isNearSelectedVertexOrHandle = (worldPt) => {
+  const hitSelectedBezierHandle = (worldPt) => {
     if (state.tool !== 'select' || state.selectedIds.length !== 1) return false;
     const sel = state.items[state.selectedId];
-    if (!sel) return false;
-    const z = Math.max(0.15, state.zoom || 1);
+    if (!sel || state.vertexMode !== 'curve' || !sel.curved || state.selectedVertexIdx === null) return false;
     const pts = toArraySafe(sel.points).filter(p => p && isFinite(p.x) && isFinite(p.y));
-    if (pts.length >= 2 && state.vertexMode !== 'shift') {
-      const vHitR = 16 / z;
-      for (let i = 0; i < pts.length; i++) {
-        if (Math.hypot(worldPt.x - pts[i].x, worldPt.y - pts[i].y) <= vHitR) return true;
-      }
-      if (state.vertexMode === 'curve' && sel.curved && state.selectedVertexIdx !== null && pts[state.selectedVertexIdx]) {
-        const idx = state.selectedVertexIdx;
-        const p = pts[idx];
-        const { hIn, hOut } = getEffectiveHandles(pts, idx, isPolygonType(sel.type));
-        if (Math.hypot(worldPt.x - (p.x + hIn.x), worldPt.y - (p.y + hIn.y)) <= vHitR) return true;
-        if (Math.hypot(worldPt.x - (p.x + hOut.x), worldPt.y - (p.y + hOut.y)) <= vHitR) return true;
-      }
-    } else if (sel.type === 'text' && typeof sel.x === 'number' && typeof sel.y === 'number') {
+    const idx = state.selectedVertexIdx;
+    const p = pts[idx];
+    if (!p) return false;
+    const z = Math.max(0.15, state.zoom || 1);
+    const hHitR = 22 / z;
+    const isPoly = isPolygonType(sel.type);
+    const { hIn, hOut } = getEffectiveHandles(pts, idx, isPoly);
+    if ((isPoly || idx > 0) && Math.hypot(worldPt.x - (p.x + hIn.x), worldPt.y - (p.y + hIn.y)) <= hHitR) return true;
+    if ((isPoly || idx < pts.length - 1) && Math.hypot(worldPt.x - (p.x + hOut.x), worldPt.y - (p.y + hOut.y)) <= hHitR) return true;
+    return false;
+  };
+
+  const findSelectedVertexIndexAt = (worldPt, hitRadiusPx = 22) => {
+    if (state.tool !== 'select' || state.selectedIds.length !== 1) return -1;
+    const sel = state.items[state.selectedId];
+    if (!sel || state.vertexMode === 'shift') return -1;
+    const pts = toArraySafe(sel.points);
+    if (pts.length < 2) return -1;
+    const z = Math.max(0.15, state.zoom || 1);
+    const r = hitRadiusPx / z;
+    let bestIdx = -1, bestD = r;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (!p || !isFinite(p.x) || !isFinite(p.y)) continue;
+      const d = Math.hypot(worldPt.x - p.x, worldPt.y - p.y);
+      if (d <= bestD) { bestD = d; bestIdx = i; }
+    }
+    return bestIdx;
+  };
+
+  const isNearSelectedVertexOrHandle = (worldPt) => {
+    if (hitSelectedBezierHandle(worldPt)) return true;
+    if (findSelectedVertexIndexAt(worldPt, 22) >= 0) return true;
+    if (state.tool !== 'select' || state.selectedIds.length !== 1) return false;
+    const sel = state.items[state.selectedId];
+    if (sel && sel.type === 'text' && typeof sel.x === 'number' && typeof sel.y === 'number') {
+      const z = Math.max(0.15, state.zoom || 1);
       const isVert = !!sel.vertical;
       const boxLen = getEffectiveTextBoxWidth(sel);
       const rad = -((sel.rotate || 0) * Math.PI) / 180;
@@ -3859,7 +3883,7 @@ export function initUIEvents() {
       const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
       const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
       const half = boxLen / 2;
-      const hHitR = 14 / z;
+      const hHitR = 16 / z;
       if (isVert) {
         if (Math.hypot(lx, ly + half) <= hHitR || Math.hypot(lx, ly - half) <= hHitR) return true;
       } else {
@@ -3887,7 +3911,7 @@ export function initUIEvents() {
       }
     }, true);
 
-    // 2. パソコン（マウス）専用：ボタン切替なしで「本体ドラッグ＝移動」「余白/中ボタン/Spaceドラッグ＝地図パン」
+    // 2. パソコン（マウス）専用：ボタン切替なしで「傾き編集中も頂点ドラッグ移動」「本体ドラッグ＝移動」「余白/中ボタン/Spaceドラッグ＝地図パン」
     let spacePanActive = false;
     let pcDrag = null;
     let suppressNextPcClick = false;
@@ -3941,9 +3965,38 @@ export function initUIEvents() {
       }
 
       if (e.button !== 0 || state.tool !== 'select') return;
-      if (e.target?.closest?.('.vertex-handle, .bezier-handle')) return;
+      if (e.target?.closest?.('.bezier-handle')) return;
 
       const w = clientToWorld(e.clientX, e.clientY);
+      // 傾き調整（オレンジ□）が最優先
+      if (hitSelectedBezierHandle(w)) return;
+
+      // 頂点の傾き（curve）モード中でも、PCマウスなら頂点（○）を直接ドラッグして移動可能にする
+      // （クリックだけならapp.js側で頂点選択＆オレンジ□表示がそのまま動く）
+      const vIdx = findSelectedVertexIndexAt(w, 20);
+      if (vIdx >= 0) {
+        if (state.vertexMode === 'curve' && canEditCurrentRoom()) {
+          const sel = state.items[state.selectedId];
+          const pt = sel ? toArraySafe(sel.points)[vIdx] : null;
+          if (sel && pt) {
+            pcDrag = {
+              kind: 'move-vertex',
+              pointerId: e.pointerId,
+              itemId: sel.id,
+              vertexIdx: vIdx,
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: pt.x,
+              origY: pt.y,
+              moved: false,
+              historyRecorded: false
+            };
+          }
+        }
+        return;
+      }
+
+      if (e.target?.closest?.('.vertex-handle')) return;
       const pin = e.target?.closest?.('.road-crossing-pin');
       if (pin && !isNearSelectedVertexOrHandle(w)) return;
       if (isNearSelectedVertexOrHandle(w)) return;
@@ -4042,7 +4095,20 @@ export function initUIEvents() {
       const dwx = dxScreen / z;
       const dwy = dyScreen / z;
 
-      if (pcDrag.kind === 'move-line') {
+      if (pcDrag.kind === 'move-vertex') {
+        // すでにapp.js側で頂点またはハンドルをドラッグ中なら重複させず譲る
+        if (runtime.draggingVertex || runtime.draggingHandle) { pcDrag = null; return; }
+        const pts = toArraySafe(it.points);
+        const pt = pts[pcDrag.vertexIdx];
+        if (!pt) return;
+        pt.x = round1(pcDrag.origX + dwx);
+        pt.y = round1(pcDrag.origY + dwy);
+        it.points = pts;
+        if (it.type === 'terrain' && toArraySafe(it.rings).length < 2) delete it.rings;
+        state.selectedVertexIdx = pcDrag.vertexIdx;
+        scheduleDragRender(it);
+        renderDraftLayer();
+      } else if (pcDrag.kind === 'move-line') {
         it.points = pcDrag.origPoints.map(p => ({ ...p, x: round1(p.x + dwx), y: round1(p.y + dwy) }));
         if (pcDrag.origRings && pcDrag.origRings.length >= 2) {
           it.rings = pcDrag.origRings.map(r => toArraySafe(r).map(p => ({ ...p, x: round1(p.x + dwx), y: round1(p.y + dwy) })));
@@ -4069,10 +4135,11 @@ export function initUIEvents() {
       if (drag.moved) {
         suppressNextPcClick = true;
         setTimeout(() => { suppressNextPcClick = false; }, 120);
-        if (drag.kind === 'move-line' || drag.kind === 'move-point') {
+        if (drag.kind === 'move-vertex' || drag.kind === 'move-line' || drag.kind === 'move-point') {
           const it = state.items[drag.itemId];
           if (it) {
             saveItem(it);
+            updateSelectionBars();
             renderAll();
             renderRightPanel();
           }
@@ -4130,7 +4197,7 @@ export function initUIEvents() {
   });
   on('crossSetFlatBtn', 'onclick', () => {
     if (!activeCrossing) return;
-    clearOverpassChoice(activeCrossing.idA, activeCrossing.idB, activeCrossing.x, activeCrossing.y);
+    clearOverpassChoice(activeCrossing.idA, activeCrossing.idB, activeCrossing.x, activeCrossing.y, activeCrossing.ovId);
     document.getElementById('crossingModal')?.classList.add('hidden');
     showToast('平面交差に戻しました');
   });
