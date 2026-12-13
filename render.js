@@ -663,20 +663,59 @@ export function renderOverpassesAndPins() {
   }
 
   const z = Math.max(0.15, state.zoom || 1);
-  const pinR = 11 / z;
+  const pinR = 10.5 / z;
+  const selPts = (state.tool === 'select' && selItem && state.vertexMode !== 'shift')
+    ? toArraySafe(selItem.points).filter(p => p && isFinite(p.x) && isFinite(p.y))
+    : [];
+
   crossings.forEach(c => {
     const isOvp = !!c.ov;
     const isBridge = !!(c.ov && c.ov.bridge);
+
+    // 選択中の線（道路・鉄道・河川）の頂点と重なる場合、頂点編集を邪魔しないようピンを斜め横に自動で避ける
+    let px = c.x, py = c.y, shifted = false;
+    if (selPts.length) {
+      const tooClose = selPts.some(p => Math.hypot(p.x - c.x, p.y - c.y) < 22 / z);
+      if (tooClose) {
+        const off = 24 / z;
+        const candidates = [
+          { x: c.x + off, y: c.y - off },
+          { x: c.x - off, y: c.y - off },
+          { x: c.x + off, y: c.y + off },
+          { x: c.x - off, y: c.y + off }
+        ];
+        let best = candidates[0], bestMinD = -1;
+        for (const cand of candidates) {
+          const minD = Math.min(...selPts.map(p => Math.hypot(p.x - cand.x, p.y - cand.y)));
+          if (minD > bestMinD) { bestMinD = minD; best = cand; }
+        }
+        px = round1(best.x);
+        py = round1(best.y);
+        shifted = true;
+      }
+    }
+
+    if (shifted) {
+      gPins.appendChild(createSvg('line', {
+        x1: c.x, y1: c.y, x2: px, y2: py,
+        stroke: isOvp ? '#059669' : '#4f46e5',
+        'stroke-width': 1.5 / z,
+        'stroke-dasharray': `${3 / z} ${2.5 / z}`,
+        opacity: 0.85,
+        'pointer-events': 'none'
+      }));
+    }
+
     const pg = createSvg('g', {
       class: 'road-crossing-pin',
       'data-cross-a': c.idA,
       'data-cross-b': c.idB,
       'data-cross-x': c.x,
       'data-cross-y': c.y,
-      transform: `translate(${c.x}, ${c.y})`,
+      transform: `translate(${px}, ${py})`,
       style: 'cursor:pointer;pointer-events:all;'
     });
-    pg.appendChild(createSvg('circle', { cx: 0, cy: 0, r: pinR * 1.45, fill: 'transparent' }));
+    pg.appendChild(createSvg('circle', { cx: 0, cy: 0, r: pinR * 1.35, fill: 'transparent' }));
     pg.appendChild(createSvg('circle', {
       cx: 0, cy: 0, r: pinR,
       fill: isBridge ? '#047857' : (isOvp ? '#059669' : '#ffffff'),
