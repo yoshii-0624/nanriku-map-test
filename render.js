@@ -7,14 +7,18 @@ import {
 } from "./state.js";
 import { buildPathD, getEffectiveHandles, findNearestOnItem } from "./geometry.js";
 
+const isLiteMode = () => !!window.__MAP_LITE_MODE__;
+
 export function updateViewport() {
   dom.viewportEl.setAttribute('transform', `translate(${state.panX}, ${state.panY}) scale(${state.zoom})`);
   const zLbl = document.getElementById('zoomLabel');
   if (zLbl) zLbl.textContent = `${Math.round(state.zoom * 100)}%`;
   updateLodVisibility();
   renderScaleHud();
-  const sel = state.items[state.selectedId];
-  if ((state.tool === 'select' && sel && CROSSABLE_TYPES.has(sel.type)) || state.showAllRoadCrossings) renderOverpassesAndPins();
+  if (!isLiteMode()) {
+    const sel = state.items[state.selectedId];
+    if ((state.tool === 'select' && sel && CROSSABLE_TYPES.has(sel.type)) || state.showAllRoadCrossings) renderOverpassesAndPins();
+  }
 }
 
 export function updateLodVisibility() {
@@ -159,7 +163,7 @@ export function renderBaseImages() {
     if (!img.visible) return;
     g.appendChild(createSvg('image', {
       href: img.dataUrl, x: img.x, y: img.y, width: (img.w || 1000) * (img.scale / 100), height: (img.h || 700) * (img.scale / 100),
-      opacity: (img.opacity ?? 80) / 100, style: `filter: saturate(${img.saturate ?? 100}%); cursor: ${state.dragBaseMode ? 'move' : 'default'};`,
+      opacity: (img.opacity ?? 80) / 100, style: `${isLiteMode() ? '' : `filter: saturate(${img.saturate ?? 100}%); `}cursor: ${state.dragBaseMode ? 'move' : 'default'};`,
       'data-base-id': img.id, 'pointer-events': state.dragBaseMode ? 'all' : 'none'
     }));
   });
@@ -640,7 +644,8 @@ export function renderOverpassesAndPins() {
 
   gOvp.append(defs, gUnder, gTop, gBridge);
 
-  // 2. 交差点ピン（道路・鉄道・河川を選択中、または「立体交差ピン表示」ON時に表示）
+  // 2. 交差点ピン（ライト版ではクラッシュ防止のため総当たり計算をスキップ）
+  if (isLiteMode()) return;
   const selItem = state.items[state.selectedId];
   const showPins = (state.tool === 'select' && selItem && CROSSABLE_TYPES.has(selItem.type)) || !!state.showAllRoadCrossings;
   if (!showPins) return;
@@ -822,7 +827,7 @@ export function renderLayer(type) {
       ig.appendChild(createSvg('image', {
         href: it.dataUrl, x: -dw / 2, y: -dh / 2, width: dw, height: dh,
         opacity: (it.opacity ?? 100) / 100,
-        style: `filter: saturate(${it.saturate ?? 100}%);`
+        style: isLiteMode() ? '' : `filter: saturate(${it.saturate ?? 100}%);`
       }));
       if (isSel) {
         ig.appendChild(createSvg('rect', {
