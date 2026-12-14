@@ -65,6 +65,9 @@ function applyAuthUser(user) {
   hooks.renderMapRegistryList?.();
   hooks.renderScaleControlsUI?.();
   hooks.updateEditLockUI?.();
+  if (isGoogleLoggedIn()) {
+    document.getElementById('roomLockModal')?.classList.add('hidden');
+  }
 }
 
 export async function signInWithGoogle() {
@@ -152,6 +155,7 @@ export async function initFirebase() {
 export function canEditCurrentRoom() {
   const entry = state.mapRegistry[state.roomId];
   if (!entry || !entry.isPrivate) return true;
+  if (isGoogleLoggedIn()) return true;
   return canEnterRoom(entry);
 }
 
@@ -159,7 +163,7 @@ function guardEditPermission() {
   if (canEditCurrentRoom()) return true;
   const entry = state.mapRegistry[state.roomId];
   if (entry) hooks.openRoomLockModal?.(entry);
-  showToast('🔒 閲覧専用モードです。編集するには編集パスワードを入力してください');
+  showToast('🔒 閲覧専用モードです。Googleログインするか、編集パスワードを入力してください');
   return false;
 }
 
