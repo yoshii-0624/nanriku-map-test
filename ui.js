@@ -24,6 +24,8 @@ import {
 } from "./render.js";
 import { initAIAssistant } from "./aiAssistant.js?v=5";
 
+const isLiteMode = () => !!window.__MAP_LITE_MODE__;
+
 // ==================== 履歴（Undo / Redo） ====================
 const MAX_HISTORY = 40;
 let historyDebounceTimer = null;
@@ -856,6 +858,7 @@ function applyObjectListFold() {
 }
 
 const collapsedFolders = {};
+let liteObjLimit = 50;
 
 function renderObjectListModal() {
   const body = document.getElementById('objectListBody');
@@ -914,12 +917,18 @@ function renderObjectListModal() {
     return a.localeCompare(b, 'ja');
   });
 
+  const lite = isLiteMode();
+  let renderedCount = 0;
+  let totalVisibleCount = 0;
+  folderKeys.forEach(k => { if (!collapsedFolders[k]) totalVisibleCount += folders[k].length; });
+
   const frag = document.createDocumentFragment();
   folderKeys.forEach(key => {
     const members = folders[key];
     const label = key === '__uncat__' ? '未分類' : key;
     const isHidden = !!state.hiddenCategories[key];
     const isCollapsed = !!collapsedFolders[key];
+    if (lite && renderedCount >= liteObjLimit) return;
 
     const header = document.createElement('div');
     header.className = 'flex items-center justify-between gap-1 px-2 py-1 mt-1 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-700';
@@ -952,42 +961,64 @@ function renderObjectListModal() {
 
     if (isCollapsed) return;
 
-    members.forEach(it => {
+    for (const it of members) {
+      if (lite && renderedCount >= liteObjLimit) break;
+      renderedCount++;
       const checked = isItemSelected(it.id);
       const curName = it.type === 'text' ? (it.text || '') : (it.name || '');
       const ph = getItemDisplayTitle(it);
       const gInfo = it.groupId ? gMap[it.groupId] : null;
       const row = document.createElement('div');
       row.className = `flex items-center gap-1 px-1.5 py-1 ml-1.5 rounded-lg border ${checked ? 'bg-indigo-50 border-indigo-400' : 'bg-white border-slate-200'} ${isHidden ? 'opacity-50' : ''}`;
-      row.innerHTML = `
-        <input type="checkbox" class="obj-list-cb accent-indigo-600 shrink-0" ${checked ? 'checked' : ''}/>
-        <span class="px-1 py-0.5 rounded ${it.type === 'image' && it.isBase ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-500'} text-[9px] font-bold shrink-0">${it.type === 'image' && it.isBase ? '下地' : (LAYER_LABELS[it.type] || it.type).slice(0, 2)}</span>
-        <div class="flex items-center gap-0.5 flex-1 min-w-0 bg-slate-50/70 focus-within:bg-white border border-slate-200 focus-within:border-indigo-400 rounded px-1">
-          <span class="text-[10px] shrink-0 opacity-70" title="タップして名前を変更">✏️</span>
-          <input type="text" class="obj-name-input w-full min-w-0 bg-transparent py-0.5 font-semibold text-slate-800 text-[11px] focus:outline-none" value="${esc(curName)}" placeholder="${esc(ph)}"/>
-        </div>
-        ${gInfo ? `<span class="px-1 py-0.5 rounded ${gInfo.cls} text-[8px] font-bold shrink-0">${gInfo.label}</span>` : ''}
-        <button type="button" class="obj-focus-btn px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-[10px] font-semibold shrink-0">選択</button>`;
+      if (lite) {
+        row.innerHTML = `
+          <input type="checkbox" class="obj-list-cb accent-indigo-600 shrink-0" ${checked ? 'checked' : ''}/>
+          <span class="px-1 py-0.5 rounded ${it.type === 'image' && it.isBase ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-500'} text-[9px] font-bold shrink-0">${it.type === 'image' && it.isBase ? '下地' : (LAYER_LABELS[it.type] || it.type).slice(0, 2)}</span>
+          <span class="flex-1 min-w-0 truncate font-semibold text-slate-800 text-[11px] py-0.5">${esc(curName || ph)}</span>
+          ${gInfo ? `<span class="px-1 py-0.5 rounded ${gInfo.cls} text-[8px] font-bold shrink-0">${gInfo.label}</span>` : ''}
+          <button type="button" class="obj-focus-btn px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-[10px] font-semibold shrink-0">選択</button>`;
+      } else {
+        row.innerHTML = `
+          <input type="checkbox" class="obj-list-cb accent-indigo-600 shrink-0" ${checked ? 'checked' : ''}/>
+          <span class="px-1 py-0.5 rounded ${it.type === 'image' && it.isBase ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-500'} text-[9px] font-bold shrink-0">${it.type === 'image' && it.isBase ? '下地' : (LAYER_LABELS[it.type] || it.type).slice(0, 2)}</span>
+          <div class="flex items-center gap-0.5 flex-1 min-w-0 bg-slate-50/70 focus-within:bg-white border border-slate-200 focus-within:border-indigo-400 rounded px-1">
+            <span class="text-[10px] shrink-0 opacity-70" title="タップして名前を変更">✏️</span>
+            <input type="text" class="obj-name-input w-full min-w-0 bg-transparent py-0.5 font-semibold text-slate-800 text-[11px] focus:outline-none" value="${esc(curName)}" placeholder="${esc(ph)}"/>
+          </div>
+          ${gInfo ? `<span class="px-1 py-0.5 rounded ${gInfo.cls} text-[8px] font-bold shrink-0">${gInfo.label}</span>` : ''}
+          <button type="button" class="obj-focus-btn px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-[10px] font-semibold shrink-0">選択</button>`;
+      }
 
       row.querySelector('.obj-list-cb').onchange = () => {
         state.tool = 'select'; selectWithGroupAwareness(it.id, true);
         updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
       };
-      row.querySelector('.obj-name-input').onchange = e => {
-        const val = e.target.value, latest = state.items[it.id];
-        if (!latest) return;
-        recordHistory();
-        if (latest.type === 'text') saveItem({ ...latest, text: val });
-        else saveItem({ ...latest, name: val });
-        if (state.selectedId === it.id) renderRightPanel();
-      };
+      const nameInp = row.querySelector('.obj-name-input');
+      if (nameInp) {
+        nameInp.onchange = e => {
+          const val = e.target.value, latest = state.items[it.id];
+          if (!latest) return;
+          recordHistory();
+          if (latest.type === 'text') saveItem({ ...latest, text: val });
+          else saveItem({ ...latest, name: val });
+          if (state.selectedId === it.id) renderRightPanel();
+        };
+      }
       row.querySelector('.obj-focus-btn').onclick = () => {
         state.tool = 'select'; selectWithGroupAwareness(it.id, false);
         updateSelectionBars(); renderAll(); renderRightPanel(); renderObjectListModal();
       };
       frag.appendChild(row);
-    });
+    }
   });
+  if (lite && renderedCount < totalVisibleCount) {
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'w-full mt-2 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-300 text-indigo-800 font-bold text-[11px]';
+    moreBtn.textContent = `さらに50件を表示（残り ${totalVisibleCount - renderedCount} 件）`;
+    moreBtn.onclick = () => { liteObjLimit += 50; renderObjectListModal(); };
+    frag.appendChild(moreBtn);
+  }
   body.appendChild(frag);
 }
 
@@ -1325,6 +1356,7 @@ function getRoadKindTag(it) {
 }
 
 function renderCrossingsSection(it) {
+  if (isLiteMode()) return '';
   const crossings = findAllCrossingsForItem(it.id);
   const crossListHtml = crossings.length
     ? crossings.map((c, ci) => {
@@ -1357,6 +1389,7 @@ function renderCrossingsSection(it) {
 }
 
 function bindCrossingsSection(it) {
+  if (isLiteMode()) return;
   const crossings = findAllCrossingsForItem(it.id);
   document.querySelectorAll('.s-road-cross-btn').forEach(btn => {
     btn.onclick = () => {
@@ -1369,6 +1402,7 @@ function bindCrossingsSection(it) {
 }
 
 function renderTunnelSection(it) {
+  if (isLiteMode()) return '';
   const pts = toArraySafe(it.points);
   const n = pts.length;
   const tunnels = normalizeTunnels(it);
@@ -1408,6 +1442,7 @@ function renderTunnelSection(it) {
 }
 
 function bindTunnelSection(it, patch) {
+  if (isLiteMode()) return;
   const cur = state.items[it.id];
   if (!cur) return;
   const fromEl = document.getElementById('s_tun_from');
@@ -2657,6 +2692,7 @@ export function renderRightPanel() {
     panel.innerHTML = `
       <div class="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2.5">
         <div class="font-bold text-indigo-900">${state.selectedIds.length}個のオブジェクトを選択中</div>
+        ${isLiteMode() ? '' : `
         <div class="p-2 rounded-lg bg-white border border-indigo-200 space-y-1.5">
           <div class="text-[11px] font-bold text-slate-700">まとめて種別変換・分類フォルダ設定</div>
           <select id="pBatchTypeSel" class="w-full px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]">
@@ -2673,7 +2709,7 @@ export function renderRightPanel() {
           <input id="pBatchCatInput" list="batchCatList" type="text" placeholder="会社・分類フォルダ名（例: 〇〇電鉄）" class="w-full px-2 py-1 border border-slate-300 rounded-lg bg-white text-[11px]" />
           <datalist id="batchCatList">${cats.map(c => `<option value="${esc(c)}"></option>`).join('')}</datalist>
           <button id="pBatchApplyBtn" type="button" class="w-full py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px]">選択中にまとめて適用</button>
-        </div>
+        </div>`}
         <div class="grid grid-cols-2 gap-1.5">
           <button id="pGroupBtn" class="py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">グループ化</button>
           <button id="pUngroupBtn" class="py-2 rounded-lg ${hasGroup?'bg-amber-500 hover:bg-amber-400 text-white':'bg-slate-200 text-slate-400 pointer-events-none'} font-bold">グループ解除</button>
@@ -2685,7 +2721,8 @@ export function renderRightPanel() {
         </button>
         <button id="pMultiDelBtn" class="w-full py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold">選択中を一括撤去</button>
       </div>`;
-    document.getElementById('pBatchApplyBtn').onclick = () => {
+    const batchApplyBtn = document.getElementById('pBatchApplyBtn');
+    if (batchApplyBtn) batchApplyBtn.onclick = () => {
       const nextType = document.getElementById('pBatchTypeSel').value;
       const catVal = document.getElementById('pBatchCatInput').value;
       convertSelectedItemsBatch(nextType, catVal.trim() !== '' ? catVal : null);
@@ -2732,13 +2769,14 @@ function renderDraftEditorHTML(tool) {
   const d = state.draft[tool];
   if (tool === 'rail') return `
     <div class="font-bold text-slate-800">鉄道・路面電車・バス路線</div>
+    ${isLiteMode() ? '' : `
     ${(tramMode.active && tramMode.target === 'rail') ? renderTramModePanelHTML() : `
       <button type="button" id="d_startTramModeBtn" class="w-full py-2 px-2.5 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-bold text-[11px] shadow-xs flex items-center justify-center gap-1.5">
         <span>🚋</span><span>道路に沿って併用軌道を引く（路面電車）</span>
       </button>`}
     <button type="button" id="d_toggleCrossingsBtn" class="w-full py-1.5 px-2.5 rounded-xl border text-[11px] font-bold transition ${state.showAllRoadCrossings ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'}">
       🌉 立体交差・橋ピン表示: ${state.showAllRoadCrossings ? 'ON（交差点をタップして設定）' : 'OFF（タップで全交差点表示）'}
-    </button>
+    </button>`}
     ${renderRailStyleSelect('d_railStyle', detectRailStyleIdEx(d))}
     <label class="block"><span class="text-slate-500">路線名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '路線カラー', d.color)}
@@ -2763,6 +2801,7 @@ function renderDraftEditorHTML(tool) {
 
   if (tool === 'road') return `
     <div class="font-bold text-slate-800">道路・高速・ランプを引く</div>
+    ${isLiteMode() ? '' : `
     <div class="grid grid-cols-1 gap-1.5">
       <button type="button" id="d_openIcPresetBtn" class="w-full py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] shadow-xs flex items-center justify-center gap-1.5">
         <span>🛣️</span><span>ICプリセットを配置（トランペット・ハーフ等）</span>
@@ -2770,7 +2809,7 @@ function renderDraftEditorHTML(tool) {
       <button type="button" id="d_toggleCrossingsBtn" class="w-full py-1.5 px-2.5 rounded-xl border text-[11px] font-bold transition ${state.showAllRoadCrossings ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'}">
         🌉 立体交差ピン表示: ${state.showAllRoadCrossings ? 'ON（交差点をタップして設定）' : 'OFF（タップで全交差点表示）'}
       </button>
-    </div>
+    </div>`}
     ${renderRoadTypeSelect('d_roadType', detectRoadPresetId(d))}
     <label class="block"><span class="text-slate-500">道路名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '中身の色', d.color)}
@@ -2835,7 +2874,10 @@ function renderDraftEditorHTML(tool) {
 
   if (tool === 'boundary') return `
     <div class="font-bold text-slate-800">境界線・住所界・丁目界</div>
-    ${blockMode.active ? renderBlockModePanelHTML() : (tramMode.active && tramMode.target === 'boundary' ? renderTramModePanelHTML() : `
+    ${isLiteMode() ? `
+      <button type="button" id="d_bndAboveRoadBtn" class="w-full py-1.5 px-2 rounded-lg border text-[10px] font-bold transition ${isBoundaryAboveRoad() ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'}">
+        ${isBoundaryAboveRoad() ? '✅ 境界線は道路より手前（タッチ選択OK）' : '⬆️ 境界線を道路より手前へ移動（選択しやすくする）'}
+      </button>` : (blockMode.active ? renderBlockModePanelHTML() : (tramMode.active && tramMode.target === 'boundary' ? renderTramModePanelHTML() : `
       <div class="space-y-1.5">
         <button type="button" id="d_startBndTraceBtn" class="w-full py-2 px-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] shadow-xs flex items-center justify-center gap-1.5">
           <span>📏</span><span>道路に沿って境界線を引く（住所界・丁目界）</span>
@@ -2846,7 +2888,7 @@ function renderDraftEditorHTML(tool) {
         <button type="button" id="d_bndAboveRoadBtn" class="w-full py-1.5 px-2 rounded-lg border text-[10px] font-bold transition ${isBoundaryAboveRoad() ? 'bg-emerald-50 border-emerald-300 text-emerald-800' : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'}">
           ${isBoundaryAboveRoad() ? '✅ 境界線は道路より手前（タッチ選択OK）' : '⬆️ 境界線を道路より手前へ移動（選択しやすくする）'}
         </button>
-      </div>`)}
+      </div>`))}
     <div class="grid grid-cols-2 gap-1">
       <button class="bnd-preset py-1.5 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-900 text-[10px] font-bold" data-p="town">住所・町名界（上・優先）</button>
       <button class="bnd-preset py-1.5 rounded-lg border border-pink-200 bg-pink-50 hover:bg-pink-100 text-pink-800 text-[10px] font-bold" data-p="chome">丁目界（下側・細）</button>
@@ -2875,21 +2917,22 @@ function renderDraftEditorHTML(tool) {
 
   if (tool === 'terrain') return `
     <div class="font-bold text-slate-800">地形ポリゴン・町名エリア</div>
-    ${blockMode.active ? renderBlockModePanelHTML() : `
+    ${isLiteMode() ? '' : (blockMode.active ? renderBlockModePanelHTML() : `
       <button type="button" id="d_startBlockModeBtn" class="w-full py-2 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] shadow-xs flex items-center justify-center gap-1.5">
         <span>🏘️</span><span>道路で区切って町名・丁目エリアを作成</span>
-      </button>`}
+      </button>`)}
     <div class="space-y-1">${Object.entries(TERRAIN_TYPES).map(([k, v]) => `<button class="ter-type w-full flex items-center gap-2 p-1.5 rounded-lg border ${d.terrainType===k?'border-indigo-600 bg-indigo-50 font-bold':'border-slate-200 bg-white'}" data-t="${k}"><span class="w-4 h-4 rounded border" style="background:${v.color};border-color:${v.stroke}"></span><span>${v.name}</span></button>`).join('')}</div>
     <label class="block"><span class="text-slate-500">エリア名・町名（任意）</span><input id="d_name" value="${esc(d.name||'')}" placeholder="例: 中央一丁目" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderLodSelect('d_lod', d.lod)}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_curved" type="checkbox" ${d.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線（ベジェ）</span></label>
-    <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_merge" type="checkbox" ${d.autoMerge?'checked':''} class="accent-indigo-600"/><span>重なる同種地形を自動合体</span></label>`;
+    ${isLiteMode() ? '' : `<label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="d_merge" type="checkbox" ${d.autoMerge?'checked':''} class="accent-indigo-600"/><span>重なる同種地形を自動合体</span></label>`}`;
 
   if (tool === 'river') return `
     <div class="font-bold text-slate-800">河川・水路を引く</div>
+    ${isLiteMode() ? '' : `
     <button type="button" id="d_toggleCrossingsBtn" class="w-full py-1.5 px-2.5 rounded-xl border text-[11px] font-bold transition ${state.showAllRoadCrossings ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'}">
       🌉 立体交差・橋ピン表示: ${state.showAllRoadCrossings ? 'ON（交差点をタップして設定）' : 'OFF（タップで全交差点表示）'}
-    </button>
+    </button>`}
     <label class="block"><span class="text-slate-500">河川名</span><input id="d_name" value="${esc(d.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderColorControl('d_color', '川の色', d.color)}
     ${renderMetricRange('d_width', '川幅', d.width, 0.5, 40, 0.5, 60)}
@@ -3063,7 +3106,7 @@ function bindDraftEditorEvents(tool) {
     document.querySelectorAll('.ter-type').forEach(b => b.onclick = () => { d.terrainType = b.dataset.t; renderRightPanel(); });
     byId('d_name').oninput = e => d.name = e.target.value;
     byId('d_curved').onchange = e => d.curved = e.target.checked;
-    byId('d_merge').onchange = e => d.autoMerge = e.target.checked;
+    if (byId('d_merge')) byId('d_merge').onchange = e => d.autoMerge = e.target.checked;
   } else if (tool === 'river') {
     byId('d_name').oninput = e => d.name = e.target.value;
     bindColorControl('d_color', c => d.color = c);
@@ -3294,7 +3337,7 @@ function renderSelectedEditorHTML(it) {
     <label class="block"><span class="text-slate-500">エリア名・町名</span><input id="s_name" value="${esc(it.name||'')}" placeholder="例: 中央一丁目" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
     ${renderLodSelect('s_lod', it.lod||'wide')}
     <label class="flex items-center gap-2 p-2 rounded-lg bg-slate-50 border"><input id="s_curved" type="checkbox" ${it.curved?'checked':''} class="accent-indigo-600"/><span>滑らかな曲線（ベジェ）</span></label>
-    <button id="s_merge_btn" class="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">重なる同種地形を合体</button>`;
+    ${isLiteMode() ? '' : '<button id="s_merge_btn" class="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">重なる同種地形を合体</button>'}`;
   else if (it.type === 'river') body = `
     ${renderCrossingsSection(it)}
     <label class="block"><span class="text-slate-500">河川名</span><input id="s_name" value="${esc(it.name)}" class="w-full mt-0.5 px-2 py-1.5 border rounded-lg"/></label>
@@ -3653,7 +3696,7 @@ function bindSelectedEditorEvents(it) {
     document.querySelectorAll('.s-ter-type').forEach(b => b.onclick = () => { patch({ terrainType: b.dataset.t, customFill: '', districtRank: '' }); renderRightPanel(); });
     byId('s_name').oninput = e => patch({ name: e.target.value });
     byId('s_curved').onchange = e => patch({ curved: e.target.checked });
-    byId('s_merge_btn').onclick = () => mergeOverlappingTerrains(state.items[it.id]);
+    if (byId('s_merge_btn')) byId('s_merge_btn').onclick = () => mergeOverlappingTerrains(state.items[it.id]);
   } else if (it.type === 'river') {
     bindCrossingsSection(it);
     byId('s_name').oninput = e => patch({ name: e.target.value });
@@ -4182,6 +4225,19 @@ export function initUIEvents() {
   const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el[ev] = fn; };
   window.addEventListener('resize', applyMobilePanelHeight);
 
+  if (isLiteMode()) {
+    state.lodEnabled = true;
+    state.draft.terrain.autoMerge = false;
+    const lodEl = document.getElementById('lodToggle');
+    if (lodEl) lodEl.checked = true;
+  }
+  on('switchModeBtn', 'onclick', () => {
+    const target = isLiteMode() ? 'index.html' : 'lite.html';
+    const u = new URL(target, location.href);
+    if (state.roomId) u.searchParams.set('map', state.roomId);
+    location.href = u.toString();
+  });
+
   on('undoBtn', 'onclick', () => { if (requireEditUnlocked()) undoHistory(); });
   on('redoBtn', 'onclick', () => { if (requireEditUnlocked()) redoHistory(); });
   on('openSearchBtn', 'onclick', openSearchModal);
@@ -4471,6 +4527,7 @@ export function initUIEvents() {
 
   // オブジェクト一覧（右端ドック）
   const openObjectList = () => {
+    liteObjLimit = 50;
     objListFolded = false;
     applyObjectListFold();
     renderObjectListModal();
@@ -4481,9 +4538,9 @@ export function initUIEvents() {
   on('toggleObjectListFoldBtn', 'onclick', () => { objListFolded = !objListFolded; applyObjectListFold(); });
   on('closeObjectListBtn', 'onclick', () => document.getElementById('objectListModal')?.classList.add('hidden'));
   on('objListDoneBtn', 'onclick', () => document.getElementById('objectListModal')?.classList.add('hidden'));
-  on('objFilterType', 'onchange', renderObjectListModal);
-  on('objFilterCat', 'onchange', renderObjectListModal);
-  on('objSearchInput', 'oninput', renderObjectListModal);
+  on('objFilterType', 'onchange', () => { liteObjLimit = 50; renderObjectListModal(); });
+  on('objFilterCat', 'onchange', () => { liteObjLimit = 50; renderObjectListModal(); });
+  on('objSearchInput', 'oninput', () => { liteObjLimit = 50; renderObjectListModal(); });
   on('objListDupBtn', 'onclick', duplicateSelectedItems);
   on('objListGroupBtn', 'onclick', () => { groupSelectedItems(); renderObjectListModal(); });
   on('objListUngroupBtn', 'onclick', () => { ungroupSelectedItems(); renderObjectListModal(); });
